@@ -18,6 +18,7 @@ import { GeneralFundView } from './components/views/GeneralFundView';
 import { LeaderProfileView } from './components/views/LeaderProfileView';
 import { MembersDirectoryView } from './components/views/MembersDirectoryView';
 import { SponsorshipTreeView } from './components/views/SponsorshipTreeView';
+import { WorkReportsView } from './components/views/WorkReportsView';
 import { auth } from './firebase/config';
 import {
   applyLeaderQualifiedLevel,
@@ -32,6 +33,7 @@ import {
   fetchLeaderProfile,
   generateMemberInvitationCode,
   saveFundSettings,
+  saveWorkReport,
   setMonthClosureStatus,
   subscribeToEvidences,
   subscribeToFundSettings,
@@ -41,6 +43,7 @@ import {
   subscribeToOwnLeaderPayouts,
   subscribeToOwnLinkedRecord,
   subscribeToWeeklyProgress,
+  subscribeToWorkReports,
   syncLeaderMonthlyPayouts,
   updateLeaderProfileData,
   updateNetworkMember,
@@ -71,7 +74,9 @@ import {
   OfferingRecord,
   WeeklyProgress,
   WorkEvidence,
+  WorkReport,
 } from './types/ddl';
+import { buildWorkReportPayload } from './utils/workReportBuilder';
 
 function AppShell() {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
@@ -89,11 +94,13 @@ function AppShell() {
   const [monthClosures, setMonthClosures] = useState<MonthClosure[]>([]);
   const [offerings, setOfferings] = useState<OfferingRecord[]>([]);
   const [ownPayouts, setOwnPayouts] = useState<LeaderMonthlyPayout[]>([]);
+  const [workReports, setWorkReports] = useState<WorkReport[]>([]);
   const [fundDistribution, setFundDistribution] = useState<FundDistributionPercentages>(
     () => ({ ...DEFAULT_FUND_DISTRIBUTION })
   );
   const [dataLoading, setDataLoading] = useState(true);
   const [fundLoading, setFundLoading] = useState(false);
+  const [reportsLoading, setReportsLoading] = useState(false);
   const [asyncError, setAsyncError] = useState<Error | null>(null);
   const lastPayoutFingerprintRef = useRef<string>('');
 
@@ -148,6 +155,7 @@ function AppShell() {
         setMonthClosures([]);
         setOfferings([]);
         setOwnPayouts([]);
+        setWorkReports([]);
         setFundDistribution({ ...DEFAULT_FUND_DISTRIBUTION });
         lastPayoutFingerprintRef.current = '';
         setAuthReady(true);
@@ -258,7 +266,11 @@ function AppShell() {
   }, [authReady, firebaseUser, leaderProfile, watchedMonthKeys]);
 
   useEffect(() => {
-    if (leaderProfile && !isPastoralRole && activeSection === 'fund') {
+    if (
+      leaderProfile &&
+      !isPastoralRole &&
+      (activeSection === 'fund' || activeSection === 'reports')
+    ) {
       setActiveSection('overview');
     }
   }, [leaderProfile, isPastoralRole, activeSection]);
@@ -275,8 +287,10 @@ function AppShell() {
 
     if (!isPastoralRole) {
       setOfferings([]);
+      setWorkReports([]);
       setFundDistribution({ ...DEFAULT_FUND_DISTRIBUTION });
       setFundLoading(false);
+      setReportsLoading(false);
       const unsubOwnPayouts = subscribeToOwnLeaderPayouts(
         firebaseUser.uid,
         (items) => setOwnPayouts(items),
@@ -287,6 +301,7 @@ function AppShell() {
 
     setOwnPayouts([]);
     setFundLoading(true);
+    setReportsLoading(true);
     const unsubOfferings = subscribeToOfferings(
       firebaseUser.uid,
       (items) => {
@@ -302,9 +317,19 @@ function AppShell() {
       (err) => setAsyncError(err)
     );
 
+    const unsubWorkReports = subscribeToWorkReports(
+      firebaseUser.uid,
+      (items) => {
+        setWorkReports(items);
+        setReportsLoading(false);
+      },
+      (err) => setAsyncError(err)
+    );
+
     return () => {
       unsubOfferings();
       unsubFundSettings();
+      unsubWorkReports();
     };
   }, [authReady, firebaseUser, leaderProfile, isPastoralRole]);
 
@@ -600,13 +625,52 @@ function AppShell() {
     await deleteWorkEvidence(evidenceId);
   };
 
-  const handleToggleMonthClosure = async (monthKey: string, closed: boolean) => {
+  const handleGenerateWorkReport = async (
+    monthKey: string,
+    monthClosedOverride?: boolean,
+    appliedOverrides?: { memberId: string; leadershipLevel: LeadershipLevel }[]
+  ) => {
+    if (!leaderProfile || !isPastoralRole) return;
+    const overrideMap = new Map<string, LeadershipLevel>();
+    if (appliedOverrides) {
+      for (const item of appliedOverrides) {
+        overrideMap.set(item.memberId, item.leadershipLevel);
+      }
+    }
+    const isClosed =
+      typeof monthClosedOverride === 'boolean'
+        ? monthClosedOverride
+        : Boolean(closedMonthsMap.get(monthKey));
+
+    const payload = buildWorkReportPayload({
+      pastor: leaderProfile,
+      monthKey,
+      monthClosed: isClosed,
+      members,
+      progressLogs,
+      evidences,
+      offerings,
+      fundDistribution,
+      levelOverrides: overrideMap.size > 0 ? overrideMap : undefined,
+    });
+
+    await saveWorkReport(payload);
+  };
+
+  const handleToggleMonthClosure = async (
+    monthKey: string,
+    closed: boolean,
+    appliedOverrides?: { memberId: string; leadershipLevel: LeadershipLevel }[]
+  ) => {
     if (!leaderProfile) return;
     await setMonthClosureStatus({
       pastor: leaderProfile,
       monthKey,
       closed,
     });
+    if (closed) {
+      await handleGenerateWorkReport(monthKey, true, appliedOverrides);
+    }
   };
 
   const handleUpdateLeaderProfile = async (data: {
@@ -840,12 +904,29 @@ function AppShell() {
           />
         )}
 
+        {activeSection === 'reports' && isPastoralRole && (
+          <WorkReportsView
+            leader={leaderProfile}
+            reports={workReports}
+            closedMonths={closedMonthsMap}
+            progressLogs={progressLogs}
+            evidences={evidences}
+            offerings={offerings}
+            loading={reportsLoading || dataLoading || fundLoading}
+            onGenerateReport={(monthKey) => handleGenerateWorkReport(monthKey)}
+            onBackToProfile={() => setActiveSection('profile')}
+          />
+        )}
+
         {activeSection === 'profile' && (
           <LeaderProfileView
             leader={leaderProfile}
             privateContact={privateContact}
             emailFallback={firebaseUser.email || ''}
             onUpdateProfile={handleUpdateLeaderProfile}
+            onOpenWorkReports={
+              isPastoralRole ? () => setActiveSection('reports') : undefined
+            }
             onSignOut={() => void signOut(auth)}
           />
         )}

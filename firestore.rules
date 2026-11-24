@@ -290,6 +290,79 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
+    function isValidWorkReport(data, reportId) {
+      return data.keys().hasAll([
+        'pastorUid', 'pastorName', 'pastorLevel', 'branch', 'monthKey', 'monthClosed',
+        'structureSummary', 'pillarsSummary', 'fundSummary', 'linesBreakdown',
+        'memberDetails', 'evidenceSummary', 'generatedAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'pastorUid', 'pastorName', 'pastorLevel', 'branch', 'monthKey', 'monthClosed',
+        'structureSummary', 'pillarsSummary', 'fundSummary', 'linesBreakdown',
+        'memberDetails', 'evidenceSummary', 'generatedAt', 'updatedAt'
+      ]) &&
+      isValidId(data.pastorUid) &&
+      data.pastorName is string && data.pastorName.size() >= 2 && data.pastorName.size() <= 100 &&
+      data.pastorLevel in ['Pastor', 'Pastor de Filial'] &&
+      data.branch is string && data.branch.size() >= 2 && data.branch.size() <= 100 &&
+      isValidMonthKey(data.monthKey) &&
+      reportId == (data.pastorUid + '_' + data.monthKey) &&
+      data.monthClosed is bool &&
+      data.structureSummary is map &&
+      data.structureSummary.keys().hasAll([
+        'totalMembers', 'activeMembers', 'trackingMembers', 'inactiveMembers',
+        'frontlineCount', 'totalLines', 'levelCounts'
+      ]) &&
+      data.structureSummary.keys().hasOnly([
+        'totalMembers', 'activeMembers', 'trackingMembers', 'inactiveMembers',
+        'frontlineCount', 'totalLines', 'levelCounts'
+      ]) &&
+      data.structureSummary.totalMembers is int && data.structureSummary.totalMembers >= 0 &&
+      data.structureSummary.activeMembers is int && data.structureSummary.activeMembers >= 0 &&
+      data.structureSummary.trackingMembers is int && data.structureSummary.trackingMembers >= 0 &&
+      data.structureSummary.inactiveMembers is int && data.structureSummary.inactiveMembers >= 0 &&
+      data.structureSummary.frontlineCount is int && data.structureSummary.frontlineCount >= 0 &&
+      data.structureSummary.totalLines is int && data.structureSummary.totalLines >= 0 &&
+      data.structureSummary.levelCounts is list && data.structureSummary.levelCounts.size() <= 10 &&
+      data.pillarsSummary is map &&
+      data.pillarsSummary.keys().hasAll([
+        'avgQualificationPoints', 'avgWeeklyCompliancePct', 'totalAudios',
+        'totalDevocionales', 'totalResumenes', 'totalSociales', 'totalEvidencias'
+      ]) &&
+      data.pillarsSummary.keys().hasOnly([
+        'avgQualificationPoints', 'avgWeeklyCompliancePct', 'totalAudios',
+        'totalDevocionales', 'totalResumenes', 'totalSociales', 'totalEvidencias'
+      ]) &&
+      data.pillarsSummary.avgQualificationPoints is number &&
+      data.pillarsSummary.avgWeeklyCompliancePct is number &&
+      data.pillarsSummary.totalAudios is int &&
+      data.pillarsSummary.totalDevocionales is int &&
+      data.pillarsSummary.totalResumenes is int &&
+      data.pillarsSummary.totalSociales is int &&
+      data.pillarsSummary.totalEvidencias is int &&
+      data.fundSummary is map &&
+      data.fundSummary.keys().hasAll([
+        'totalOfferings', 'offeringsCount', 'distribution', 'buckets', 'lineTotals'
+      ]) &&
+      data.fundSummary.keys().hasOnly([
+        'totalOfferings', 'offeringsCount', 'distribution', 'buckets', 'lineTotals'
+      ]) &&
+      data.fundSummary.totalOfferings is number &&
+      data.fundSummary.offeringsCount is int &&
+      data.fundSummary.distribution is map &&
+      data.fundSummary.buckets is list && data.fundSummary.buckets.size() <= 10 &&
+      data.fundSummary.lineTotals is list && data.fundSummary.lineTotals.size() <= 200 &&
+      data.linesBreakdown is list && data.linesBreakdown.size() <= 200 &&
+      data.memberDetails is list && data.memberDetails.size() <= 500 &&
+      data.evidenceSummary is map &&
+      data.evidenceSummary.keys().hasAll(['totalCount', 'byCategory', 'items']) &&
+      data.evidenceSummary.keys().hasOnly(['totalCount', 'byCategory', 'items']) &&
+      data.evidenceSummary.totalCount is int &&
+      data.evidenceSummary.byCategory is list && data.evidenceSummary.byCategory.size() <= 10 &&
+      data.evidenceSummary.items is list && data.evidenceSummary.items.size() <= 100 &&
+      data.generatedAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
     // 1. Leader Operational Profiles
     match /leaders/{leaderId} {
       allow get: if isVerifiedUser() && isValidId(leaderId) && request.auth.uid == leaderId;
@@ -688,6 +761,40 @@ service cloud.firestore {
         incoming().updatedAt == request.time;
       allow delete: if isVerifiedUser() &&
         isValidId(payoutId) &&
+        isPastoralRole() &&
+        existing().pastorUid == request.auth.uid;
+    }
+
+    // 11. Monthly Work Reports (Reportes de la Obra - Pastor General / Pastor de Filial only)
+    match /workReports/{reportId} {
+      allow get: if isVerifiedUser() &&
+        isValidId(reportId) &&
+        isPastoralRole() &&
+        (resource == null || existing().pastorUid == request.auth.uid);
+      allow list: if isVerifiedUser() && existing().pastorUid == request.auth.uid;
+      allow create: if isVerifiedUser() &&
+        isValidId(reportId) &&
+        isPastoralRole() &&
+        isValidWorkReport(incoming(), reportId) &&
+        incoming().pastorUid == request.auth.uid &&
+        incoming().generatedAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(reportId) &&
+        isPastoralRole() &&
+        isValidWorkReport(incoming(), reportId) &&
+        existing().pastorUid == request.auth.uid &&
+        incoming().pastorUid == existing().pastorUid &&
+        incoming().monthKey == existing().monthKey &&
+        incoming().generatedAt == existing().generatedAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'pastorName', 'pastorLevel', 'branch', 'monthClosed',
+          'structureSummary', 'pillarsSummary', 'fundSummary', 'linesBreakdown',
+          'memberDetails', 'evidenceSummary', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser() &&
+        isValidId(reportId) &&
         isPastoralRole() &&
         existing().pastorUid == request.auth.uid;
     }

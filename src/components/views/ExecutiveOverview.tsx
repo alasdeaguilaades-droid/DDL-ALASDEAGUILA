@@ -70,7 +70,11 @@ interface ExecutiveOverviewProps {
     updates: { memberId: string; leadershipLevel: LeadershipLevel }[]
   ) => Promise<void>;
   onApplyLeaderLevel: (nextLevel: LeadershipLevel) => Promise<void>;
-  onToggleMonthClosure?: (monthKey: string, closed: boolean) => Promise<void>;
+  onToggleMonthClosure?: (
+    monthKey: string,
+    closed: boolean,
+    appliedOverrides?: { memberId: string; leadershipLevel: LeadershipLevel }[]
+  ) => Promise<void>;
 }
 
 export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
@@ -509,23 +513,22 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
         memberId: u.memberId,
         leadershipLevel: u.previousLevel,
       }));
-      if (pendingMemberUpdates.length > 0) {
-        await onApplyMemberLevels(
-          pendingMemberUpdates.map((u) => ({
-            memberId: u.memberId,
-            leadershipLevel: u.leadershipLevel,
-          }))
-        );
+      const updatesToApply = pendingMemberUpdates.map((u) => ({
+        memberId: u.memberId,
+        leadershipLevel: u.leadershipLevel,
+      }));
+      if (updatesToApply.length > 0) {
+        await onApplyMemberLevels(updatesToApply);
       }
       if (onToggleMonthClosure && !isSelectedMonthClosed) {
-        await onToggleMonthClosure(selectedMonth, true);
+        await onToggleMonthClosure(selectedMonth, true, updatesToApply);
       }
       setLastLevelBackup(backup);
       setConfirmBulkClosure(false);
       setAppliedNotice(
         pendingMemberUpdates.length > 0
-          ? `Cierre de ${formatMonthLabel(selectedMonth)} aplicado: se actualizaron ${pendingMemberUpdates.length} niveles y se cerró el registro mensual.`
-          : `Mes ${formatMonthLabel(selectedMonth)} cerrado oficialmente. Solo el Pastor General o Pastor de Filial pueden modificar avances o evidencias.`
+          ? `Cierre de ${formatMonthLabel(selectedMonth)} aplicado: se actualizaron ${pendingMemberUpdates.length} niveles, se cerró el registro mensual y se generó el Reporte de la Obra.`
+          : `Mes ${formatMonthLabel(selectedMonth)} cerrado oficialmente y Reporte de la Obra almacenado.`
       );
     } finally {
       setApplyingBulk(false);
@@ -932,21 +935,33 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
 
         {isSelectedMonthClosed && selectedMonthClosure ? (
           <div
-            className={`mx-6 mt-5 p-3.5 rounded-lg border text-xs flex items-center gap-2 ${
+            className={`mx-6 mt-5 p-3.5 rounded-lg border text-xs flex flex-wrap items-center justify-between gap-3 ${
               lockedByClosure
                 ? 'border-amber-300 bg-amber-50 text-amber-950'
                 : 'border-blue-200 bg-blue-50/70 text-blue-950'
             }`}
           >
-            <Lock className="w-4 h-4 shrink-0" />
-            <span>
-              <strong>Mes cerrado ({formatMonthLabel(selectedMonth)}):</strong> Cerrado por{' '}
-              {selectedMonthClosure.pastorName} (
-              {formatLeadershipLevelLabel(selectedMonthClosure.pastorLevel)}).{' '}
-              {lockedByClosure
-                ? 'Solo el Pastor General o Pastor de Filial pueden modificar avances o agregar evidencias tras el cierre.'
-                : 'Como autoridad pastoral conservas permiso para subir evidencias de cualquier líder, ajustar niveles o reabrir el mes.'}
-            </span>
+            <div className="flex items-center gap-2">
+              <Lock className="w-4 h-4 shrink-0" />
+              <span>
+                <strong>Mes cerrado ({formatMonthLabel(selectedMonth)}):</strong> Cerrado por{' '}
+                {selectedMonthClosure.pastorName} (
+                {formatLeadershipLevelLabel(selectedMonthClosure.pastorLevel)}).{' '}
+                {lockedByClosure
+                  ? 'Solo el Pastor General o Pastor de Filial pueden modificar avances o agregar evidencias tras el cierre.'
+                  : 'Como autoridad pastoral conservas permiso para subir evidencias de cualquier líder, ajustar niveles o reabrir el mes.'}
+              </span>
+            </div>
+            {canPastoralOverride && (
+              <button
+                type="button"
+                onClick={() => onNavigate('reports')}
+                className="inline-flex items-center gap-1 px-3 py-1.5 bg-white border border-blue-300 text-[#0B1136] font-semibold rounded-md hover:bg-blue-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Ver Reporte de la Obra
+                <ArrowUpRight className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         ) : (
           <div className="mx-6 mt-4 text-xs text-slate-600">

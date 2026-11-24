@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { Check, LogOut, Save } from 'lucide-react';
+import { Check, FileText, LogOut, Save } from 'lucide-react';
 import {
   formatLeadershipLevelLabel,
+  isExemptLeadershipLevel,
   LeaderPrivateContact,
   LeaderProfile,
   LeadershipLevel,
@@ -20,6 +21,7 @@ interface LeaderProfileViewProps {
     phone: string;
     email: string;
   }) => Promise<void>;
+  onOpenWorkReports?: () => void;
   onSignOut: () => void;
 }
 
@@ -28,8 +30,10 @@ export const LeaderProfileView: React.FC<LeaderProfileViewProps> = ({
   privateContact,
   emailFallback,
   onUpdateProfile,
+  onOpenWorkReports,
   onSignOut,
 }) => {
+  const isPastoralRole = isExemptLeadershipLevel(leader.leadershipLevel);
   const [displayName, setDisplayName] = useState(leader.displayName);
   const [leadershipLevel, setLeadershipLevel] = useState<LeadershipLevel>(leader.leadershipLevel);
   const [branch, setBranch] = useState(leader.branch);
@@ -92,14 +96,27 @@ export const LeaderProfileView: React.FC<LeaderProfileViewProps> = ({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={onSignOut}
-          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer self-start sm:self-center"
-        >
-          <LogOut className="w-4 h-4" />
-          Cerrar sesión
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5 self-start sm:self-center">
+          {isPastoralRole && onOpenWorkReports && (
+            <button
+              type="button"
+              onClick={onOpenWorkReports}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#0B1136] border border-[#0B1136] rounded-lg hover:bg-blue-950 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <FileText className="w-4 h-4 shrink-0" />
+              REPORTES DE LA OBRA
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={onSignOut}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <LogOut className="w-4 h-4" />
+            Cerrar sesión
+          </button>
+        </div>
       </section>
 
       <form

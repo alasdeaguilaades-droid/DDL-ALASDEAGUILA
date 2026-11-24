@@ -47,6 +47,7 @@ const SECTION_TITLES: Record<AppSection, string> = {
   members: 'Directorio de Miembros Asignados',
   evidences: 'Evidencias Fotográficas de Labor',
   fund: 'Fondo General DDL',
+  reports: 'Reportes de la Obra',
   profile: 'Perfil del Líder',
 };
 

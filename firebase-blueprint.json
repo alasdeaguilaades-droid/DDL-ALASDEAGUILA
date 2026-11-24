@@ -707,6 +707,90 @@
         "leadersInLevelCount",
         "updatedAt"
       ]
+    },
+    "WorkReport": {
+      "title": "WorkReport",
+      "description": "Informe mensual consolidado de toda la estructura, pilares educativos, evidencias y Fondo General DDL generado al cierre de mes por Pastor General o Pastor de Filial.",
+      "type": "object",
+      "properties": {
+        "pastorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "pastorName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "pastorLevel": {
+          "type": "string",
+          "enum": ["Pastor de Filial", "Pastor"]
+        },
+        "branch": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "monthKey": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^\\d{4}-\\d{2}$"
+        },
+        "monthClosed": {
+          "type": "boolean"
+        },
+        "structureSummary": {
+          "type": "object",
+          "description": "Totales de miembros, líneas discipulares y distribución por niveles."
+        },
+        "pillarsSummary": {
+          "type": "object",
+          "description": "Resumen consolidado de los 4 pilares educativos y evidencias fotográficas del mes."
+        },
+        "fundSummary": {
+          "type": "object",
+          "description": "Resumen del Fondo General DDL del mes y distribución porcentual."
+        },
+        "linesBreakdown": {
+          "type": "array",
+          "description": "Desglose de progreso y ofrendas por línea discipular."
+        },
+        "memberDetails": {
+          "type": "array",
+          "description": "Detalle completo de miembros, niveles y pilares cumplidos en el mes."
+        },
+        "evidenceSummary": {
+          "type": "object",
+          "description": "Conteo y metadatos de evidencias fotográficas registradas en el mes."
+        },
+        "generatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "pastorUid",
+        "pastorName",
+        "pastorLevel",
+        "branch",
+        "monthKey",
+        "monthClosed",
+        "structureSummary",
+        "pillarsSummary",
+        "fundSummary",
+        "linesBreakdown",
+        "memberDetails",
+        "evidenceSummary",
+        "generatedAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -749,6 +833,10 @@
     "/leaderPayouts/{payoutId}": {
       "schema": { "$ref": "#/entities/LeaderMonthlyPayout" },
       "description": "Ofrenda individual mensual asignada a cada líder según su nivel y división entre líderes del mismo nivel."
+    },
+    "/workReports/{reportId}": {
+      "schema": { "$ref": "#/entities/WorkReport" },
+      "description": "Reportes mensuales completos de la obra almacenados por Pastor General o Pastor de Filial."
     }
   }
 }

@@ -216,6 +216,112 @@ export interface SponsorshipNode {
   completionPct: number;
 }
 
+export interface WorkReportLevelCount {
+  level: LeadershipLevel;
+  count: number;
+}
+
+export interface WorkReportLineSummary {
+  lineName: string;
+  totalMembers: number;
+  activeMembers: number;
+  avgPoints: number;
+  audios: number;
+  devocionales: number;
+  resumenes: number;
+  sociales: number;
+  evidencias: number;
+  offeringsTotal: number;
+}
+
+export interface WorkReportMemberDetail {
+  memberId: string;
+  fullName: string;
+  lineName: string;
+  sponsorName: string;
+  status: MemberStatus;
+  previousLevel: LeadershipLevel;
+  finalLevel: LeadershipLevel;
+  weeksLogged: number;
+  audios: number;
+  devocionales: number;
+  resumenes: number;
+  sociales: number;
+  evidencias: number;
+  totalPoints: number;
+  monthlyOfferingAmount: number;
+}
+
+export interface WorkReportFundBucket {
+  label: string;
+  pct: number;
+  amount: number;
+}
+
+export interface WorkReportFundLineTotal {
+  lineName: string;
+  total: number;
+  count: number;
+}
+
+export interface WorkReportEvidenceCategoryCount {
+  category: EvidenceCategory;
+  count: number;
+}
+
+export interface WorkReportEvidenceItem {
+  id: string;
+  title: string;
+  category: EvidenceCategory;
+  eventDate: string;
+  lineName: string;
+  memberName: string;
+}
+
+export interface WorkReport {
+  id: string;
+  pastorUid: string;
+  pastorName: string;
+  pastorLevel: 'Pastor' | 'Pastor de Filial';
+  branch: string;
+  monthKey: string; // YYYY-MM
+  monthClosed: boolean;
+  structureSummary: {
+    totalMembers: number;
+    activeMembers: number;
+    trackingMembers: number;
+    inactiveMembers: number;
+    frontlineCount: number;
+    totalLines: number;
+    levelCounts: WorkReportLevelCount[];
+  };
+  pillarsSummary: {
+    avgQualificationPoints: number;
+    avgWeeklyCompliancePct: number;
+    totalAudios: number;
+    totalDevocionales: number;
+    totalResumenes: number;
+    totalSociales: number;
+    totalEvidencias: number;
+  };
+  fundSummary: {
+    totalOfferings: number;
+    offeringsCount: number;
+    distribution: FundDistributionPercentages;
+    buckets: WorkReportFundBucket[];
+    lineTotals: WorkReportFundLineTotal[];
+  };
+  linesBreakdown: WorkReportLineSummary[];
+  memberDetails: WorkReportMemberDetail[];
+  evidenceSummary: {
+    totalCount: number;
+    byCategory: WorkReportEvidenceCategoryCount[];
+    items: WorkReportEvidenceItem[];
+  };
+  generatedAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
 export type AppSection =
   | 'overview'
   | 'tree'
@@ -223,6 +329,7 @@ export type AppSection =
   | 'members'
   | 'evidences'
   | 'fund'
+  | 'reports'
   | 'profile';
 
 /**

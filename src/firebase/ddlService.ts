@@ -31,7 +31,9 @@ import {
   VALIDATION_LIMITS,
   WeeklyProgress,
   WorkEvidence,
+  WorkReport,
 } from '../types/ddl';
+import { WorkReportPayload } from '../utils/workReportBuilder';
 import { db, handleFirestoreError, OperationType } from './config';
 
 function clampString(value: string | undefined | null, maxLen: number): string {
@@ -1332,3 +1334,70 @@ export async function syncLeaderMonthlyPayouts(params: {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
+
+export function subscribeToWorkReports(
+  pastorUid: string,
+  onData: (reports: WorkReport[]) => void,
+  onError: (err: Error) => void
+): () => void {
+  const path = 'workReports';
+  return onSnapshot(
+    query(collection(db, path), where('pastorUid', '==', pastorUid)),
+    (snapshot) => {
+      const list = snapshot.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<WorkReport, 'id'>),
+      }));
+      list.sort((a, b) => b.monthKey.localeCompare(a.monthKey));
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export async function saveWorkReport(payload: WorkReportPayload): Promise<string> {
+  if (!isExemptLeadershipLevel(payload.pastorLevel)) {
+    throw new Error('Solo el Pastor General o Pastor de Filial pueden generar Reportes de la Obra.');
+  }
+  if (!/^\d{4}-\d{2}$/.test(payload.monthKey)) {
+    throw new Error('Formato de mes inválido para el reporte.');
+  }
+
+  const reportId = `${payload.pastorUid}_${payload.monthKey}`;
+  const path = `workReports/${reportId}`;
+  try {
+    const ref = doc(db, 'workReports', reportId);
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, {
+        pastorName: payload.pastorName,
+        pastorLevel: payload.pastorLevel,
+        branch: payload.branch,
+        monthClosed: payload.monthClosed,
+        structureSummary: payload.structureSummary,
+        pillarsSummary: payload.pillarsSummary,
+        fundSummary: payload.fundSummary,
+        linesBreakdown: payload.linesBreakdown,
+        memberDetails: payload.memberDetails,
+        evidenceSummary: payload.evidenceSummary,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        ...payload,
+        generatedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return reportId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
