@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   ChevronDown,
@@ -10,9 +10,12 @@ import {
   GitFork,
   KeyRound,
   ListTree,
+  Maximize2,
+  Minimize2,
   Plus,
   Search,
   UserPlus,
+  X,
 } from 'lucide-react';
 import {
   calculateProgressPct,
@@ -76,8 +79,64 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
   const [generatingInvite, setGeneratingInvite] = useState(false);
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [overridingLevel, setOverridingLevel] = useState(false);
+  const [isTreeFullscreen, setIsTreeFullscreen] = useState(false);
+  const [treeZoom, setTreeZoom] = useState<number>(1);
+  const enteredNativeFullscreenRef = useRef(false);
 
   const canPastoralOverride = isExemptLeadershipLevel(leader.leadershipLevel);
+
+  const exitTreeFullscreen = () => {
+    setIsTreeFullscreen(false);
+    if (document.fullscreenElement) {
+      enteredNativeFullscreenRef.current = false;
+      void document.exitFullscreen().catch(() => {});
+    }
+  };
+
+  const enterTreeFullscreen = () => {
+    setIsTreeFullscreen(true);
+    const requestFn = document.documentElement.requestFullscreen?.bind(
+      document.documentElement
+    );
+    if (requestFn) {
+      void requestFn()
+        .then(() => {
+          enteredNativeFullscreenRef.current = true;
+        })
+        .catch(() => {
+          enteredNativeFullscreenRef.current = false;
+        });
+    }
+  };
+
+  useEffect(() => {
+    if (viewMode !== 'tree' && isTreeFullscreen) {
+      exitTreeFullscreen();
+    }
+  }, [viewMode, isTreeFullscreen]);
+
+  useEffect(() => {
+    if (!isTreeFullscreen) return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        exitTreeFullscreen();
+      }
+    };
+    const handleFullscreenChange = () => {
+      if (!document.fullscreenElement && enteredNativeFullscreenRef.current) {
+        enteredNativeFullscreenRef.current = false;
+        setIsTreeFullscreen(false);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('fullscreenchange', handleFullscreenChange);
+    };
+  }, [isTreeFullscreen]);
   const selectedWeekMonth = getMonthKeyFromWeekKey(selectedWeek);
   const activeClosure = closedMonths?.get(selectedWeekMonth);
   const lockedByClosure = Boolean(activeClosure && !canPastoralOverride);
@@ -454,6 +513,173 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
     );
   };
 
+  const renderVisibleLinesSection = (compact: boolean = false) => {
+    if (lineStats.length === 0 && viewMode !== 'tree') return null;
+
+    return (
+      <section
+        className={`bg-white border border-slate-200 flex flex-wrap items-center justify-between gap-3 ${
+          compact ? 'rounded-none border-x-0 border-t-0 px-5 py-2.5' : 'rounded-xl px-4 py-3'
+        }`}
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-medium text-slate-600 mr-1">
+            Líneas discipulares visibles:
+          </span>
+          {lineStats.length === 0 ? (
+            <span className="text-xs text-slate-400">Sin líneas registradas aún</span>
+          ) : (
+            lineStats.map((line) => {
+              const isHidden = hiddenLines.has(line.name);
+              return (
+                <button
+                  key={line.name}
+                  type="button"
+                  onClick={() => toggleLineVisibility(line.name)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border transition-colors whitespace-nowrap cursor-pointer ${
+                    isHidden
+                      ? 'bg-slate-50 border-slate-200 text-slate-400 hover:text-slate-700'
+                      : 'bg-blue-50/70 border-blue-200 text-[#0B1136] hover:bg-blue-100/70'
+                  }`}
+                >
+                  {isHidden ? (
+                    <EyeOff className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <Eye className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span>
+                    {line.name} ({line.count})
+                  </span>
+                </button>
+              );
+            })
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0 text-xs">
+          {lineStats.length > 0 && (
+            <>
+              <button
+                type="button"
+                onClick={showAllLines}
+                className="font-medium text-blue-700 hover:underline whitespace-nowrap cursor-pointer"
+              >
+                Extender todas
+              </button>
+              <span className="text-slate-300" aria-hidden="true">
+                ·
+              </span>
+              <button
+                type="button"
+                onClick={hideAllLines}
+                className="font-medium text-slate-600 hover:underline whitespace-nowrap cursor-pointer"
+              >
+                Esconder todas
+              </button>
+            </>
+          )}
+
+          {viewMode === 'tree' && !compact && (
+            <button
+              type="button"
+              onClick={enterTreeFullscreen}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#0B1136] rounded-md hover:bg-blue-950 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Maximize2 className="w-3.5 h-3.5 shrink-0" />
+              Pantalla completa
+            </button>
+          )}
+        </div>
+      </section>
+    );
+  };
+
+  const renderTreeDiagramCanvas = (scale: number = 1) => (
+    <div
+      className="min-w-max flex flex-col items-center py-2 mx-auto"
+      style={
+        scale !== 1
+          ? {
+              transform: `scale(${scale})`,
+              transformOrigin: 'top center',
+            }
+          : undefined
+      }
+    >
+      {/* Leader Root Node */}
+      <div className="w-72 rounded-xl bg-[#0B1136] text-white p-4 text-center space-y-2">
+        <div className="text-[11px] font-mono text-blue-200">
+          CABECERA DE RED · {leader.branch}
+        </div>
+        <div className="text-base font-bold truncate">{leader.displayName}</div>
+        <div className="text-xs text-slate-300">
+          {formatLeadershipLevelLabel(leader.leadershipLevel)} · Red:{' '}
+          <span className="font-mono tabular-nums">{members.length}</span>
+        </div>
+        <button
+          type="button"
+          onClick={() => onAddUnderSponsor('ROOT')}
+          className="mt-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-white text-[#0B1136] rounded-md hover:bg-blue-50 transition-colors cursor-pointer"
+        >
+          <UserPlus className="w-3.5 h-3.5" />
+          Discipular Frontal
+        </button>
+      </div>
+
+      {visibleRoots.length === 0 ? (
+        <div className="mt-6 text-center space-y-3 max-w-sm">
+          <p className="text-sm text-slate-600">
+            {members.length === 0
+              ? 'Aún no hay miembros en tu red discipular.'
+              : hiddenLines.size > 0
+                ? 'Todas las líneas visibles están escondidas. Usa los botones superiores para extender las líneas que deseas observar.'
+                : 'No se encontraron coincidencias para la búsqueda.'}
+          </p>
+          {hiddenLines.size > 0 && members.length > 0 && (
+            <button
+              type="button"
+              onClick={showAllLines}
+              className="inline-flex items-center gap-2 px-4 py-2 bg-[#0B1136] text-white text-xs font-semibold rounded-lg hover:bg-blue-950 cursor-pointer"
+            >
+              Extender todas las líneas
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="flex flex-col items-center">
+          <div className="w-px h-6 bg-slate-300" />
+          <div className="flex items-start justify-center">
+            {visibleRoots.map((rootNode, idx) => {
+              const isFirst = idx === 0;
+              const isLast = idx === visibleRoots.length - 1;
+              const isOnly = visibleRoots.length === 1;
+              return (
+                <div
+                  key={rootNode.member.id}
+                  className="flex flex-col items-center relative px-3"
+                >
+                  {!isOnly && (
+                    <div
+                      className={`absolute top-0 h-px bg-slate-300 ${
+                        isFirst
+                          ? 'left-1/2 right-0'
+                          : isLast
+                            ? 'left-0 right-1/2'
+                            : 'inset-x-0'
+                      }`}
+                    />
+                  )}
+                  <div className="w-px h-6 bg-slate-300" />
+                  {renderTreeBranch(rootNode)}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
   return (
     <div className="space-y-4">
       {/* Primary Toolbar: Search, Filter, View Mode Switcher, Global Actions */}
@@ -543,60 +769,8 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
         </div>
       </section>
 
-      {/* Per-Line Visibility Controls (Extend / Hide entire Discipular Lines) */}
-      {lineStats.length > 0 && (
-        <section className="bg-white border border-slate-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-medium text-slate-600 mr-1">
-              Líneas discipulares visibles:
-            </span>
-            {lineStats.map((line) => {
-              const isHidden = hiddenLines.has(line.name);
-              return (
-                <button
-                  key={line.name}
-                  type="button"
-                  onClick={() => toggleLineVisibility(line.name)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border transition-colors whitespace-nowrap cursor-pointer ${
-                    isHidden
-                      ? 'bg-slate-50 border-slate-200 text-slate-400 hover:text-slate-700'
-                      : 'bg-blue-50/70 border-blue-200 text-[#0B1136] hover:bg-blue-100/70'
-                  }`}
-                >
-                  {isHidden ? (
-                    <EyeOff className="w-3.5 h-3.5 shrink-0" />
-                  ) : (
-                    <Eye className="w-3.5 h-3.5 shrink-0" />
-                  )}
-                  <span>
-                    {line.name} ({line.count})
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0 text-xs">
-            <button
-              type="button"
-              onClick={showAllLines}
-              className="font-medium text-blue-700 hover:underline whitespace-nowrap cursor-pointer"
-            >
-              Extender todas
-            </button>
-            <span className="text-slate-300" aria-hidden="true">
-              ·
-            </span>
-            <button
-              type="button"
-              onClick={hideAllLines}
-              className="font-medium text-slate-600 hover:underline whitespace-nowrap cursor-pointer"
-            >
-              Esconder todas
-            </button>
-          </div>
-        </section>
-      )}
+      {/* Per-Line Visibility Controls (Extend / Hide entire Discipular Lines + Fullscreen when Vista Árbol is active) */}
+      {renderVisibleLinesSection(false)}
 
       {/* Main Map + Member Inspector */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
@@ -664,79 +838,7 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
           ) : (
             /* Visual Tree Diagram Mode (Vista Árbol) */
             <div className="bg-white border border-slate-200 rounded-xl p-6 overflow-x-auto">
-              <div className="min-w-max flex flex-col items-center py-2">
-                {/* Leader Root Node */}
-                <div className="w-72 rounded-xl bg-[#0B1136] text-white p-4 text-center space-y-2">
-                  <div className="text-[11px] font-mono text-blue-200">
-                    CABECERA DE RED · {leader.branch}
-                  </div>
-                  <div className="text-base font-bold truncate">{leader.displayName}</div>
-                  <div className="text-xs text-slate-300">
-                    {formatLeadershipLevelLabel(leader.leadershipLevel)} · Red:{' '}
-                    <span className="font-mono tabular-nums">{members.length}</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onAddUnderSponsor('ROOT')}
-                    className="mt-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-white text-[#0B1136] rounded-md hover:bg-blue-50 transition-colors cursor-pointer"
-                  >
-                    <UserPlus className="w-3.5 h-3.5" />
-                    Discipular Frontal
-                  </button>
-                </div>
-
-                {visibleRoots.length === 0 ? (
-                  <div className="mt-6 text-center space-y-3 max-w-sm">
-                    <p className="text-sm text-slate-600">
-                      {members.length === 0
-                        ? 'Aún no hay miembros en tu red discipular.'
-                        : hiddenLines.size > 0
-                          ? 'Todas las líneas visibles están escondidas. Usa los botones superiores para extender las líneas que deseas observar.'
-                          : 'No se encontraron coincidencias para la búsqueda.'}
-                    </p>
-                    {hiddenLines.size > 0 && members.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={showAllLines}
-                        className="inline-flex items-center gap-2 px-4 py-2 bg-[#0B1136] text-white text-xs font-semibold rounded-lg hover:bg-blue-950 cursor-pointer"
-                      >
-                        Extender todas las líneas
-                      </button>
-                    )}
-                  </div>
-                ) : (
-                  <div className="flex flex-col items-center">
-                    <div className="w-px h-6 bg-slate-300" />
-                    <div className="flex items-start justify-center">
-                      {visibleRoots.map((rootNode, idx) => {
-                        const isFirst = idx === 0;
-                        const isLast = idx === visibleRoots.length - 1;
-                        const isOnly = visibleRoots.length === 1;
-                        return (
-                          <div
-                            key={rootNode.member.id}
-                            className="flex flex-col items-center relative px-3"
-                          >
-                            {!isOnly && (
-                              <div
-                                className={`absolute top-0 h-px bg-slate-300 ${
-                                  isFirst
-                                    ? 'left-1/2 right-0'
-                                    : isLast
-                                      ? 'left-0 right-1/2'
-                                      : 'inset-x-0'
-                                }`}
-                              />
-                            )}
-                            <div className="w-px h-6 bg-slate-300" />
-                            {renderTreeBranch(rootNode)}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-              </div>
+              {renderTreeDiagramCanvas(1)}
             </div>
           )}
         </section>
@@ -768,16 +870,26 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
                     {selectedMember.linkedUid ? ' · Cuenta vinculada' : ''}
                   </div>
                 </div>
-                {selectedMember.leaderUid === leader.uid && (
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {selectedMember.leaderUid === leader.uid && (
+                    <button
+                      type="button"
+                      onClick={() => onEditMember(selectedMember)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 shrink-0 cursor-pointer"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                      Editar
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => onEditMember(selectedMember)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 shrink-0 cursor-pointer"
+                    onClick={() => setSelectedMemberId(null)}
+                    aria-label="Cerrar ficha de miembro"
+                    className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
                   >
-                    <Edit3 className="w-3.5 h-3.5" />
-                    Editar
+                    <X className="w-4 h-4" />
                   </button>
-                )}
+                </div>
               </div>
 
               {/* Invitation / Linking Box for owned members */}
@@ -1021,6 +1133,160 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
           )}
         </aside>
       </div>
+
+      {/* Fullscreen Tree Workspace Overlay (Vista Árbol) */}
+      {isTreeFullscreen && viewMode === 'tree' && (
+        <div
+          className="fixed inset-0 z-40 bg-slate-50 flex flex-col"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Vista Árbol en Pantalla Completa"
+        >
+          <div className="bg-white border-b border-slate-200 px-5 py-3 flex flex-wrap items-center justify-between gap-3 shrink-0">
+            <div className="min-w-0">
+              <div className="text-sm font-bold text-slate-900 truncate">
+                Mapa de Líneas Discipulares · Vista Árbol
+              </div>
+              <div className="text-xs text-slate-500 font-mono tabular-nums truncate">
+                {leader.displayName} · {leader.branch} · {members.length} miembros en red
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Buscar miembro..."
+                  className="pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-700 w-44 sm:w-56"
+                />
+              </div>
+
+              <select
+                aria-label="Zoom del árbol"
+                value={treeZoom}
+                onChange={(e) => setTreeZoom(Number(e.target.value))}
+                className="px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-700"
+              >
+                <option value={0.65}>65%</option>
+                <option value={0.8}>80%</option>
+                <option value={1}>100%</option>
+                <option value={1.15}>115%</option>
+              </select>
+
+              <button
+                type="button"
+                onClick={expandAllNodes}
+                className="px-2.5 py-1.5 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+              >
+                Extender ramas
+              </button>
+              <button
+                type="button"
+                onClick={collapseAllNodes}
+                className="px-2.5 py-1.5 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+              >
+                Esconder ramas
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onAddUnderSponsor('ROOT')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Nuevo Frontal
+              </button>
+
+              <button
+                type="button"
+                onClick={exitTreeFullscreen}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-[#0B1136] rounded-lg hover:bg-blue-950 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Minimize2 className="w-3.5 h-3.5 shrink-0" />
+                Salir de pantalla completa
+              </button>
+            </div>
+          </div>
+
+          {renderVisibleLinesSection(true)}
+
+          <div className="flex-1 min-h-0 flex">
+            <div className="flex-1 overflow-auto p-6 sm:p-10 bg-slate-50">
+              {renderTreeDiagramCanvas(treeZoom)}
+            </div>
+
+            {selectedMember && (
+              <aside className="hidden lg:block w-88 border-l border-slate-200 bg-white overflow-y-auto p-5 shrink-0">
+                <div className="flex items-start justify-between gap-2 border-b border-slate-200 pb-3 mb-4">
+                  <div className="min-w-0">
+                    <div className="text-sm font-bold text-slate-900 truncate">
+                      {selectedMember.fullName}
+                    </div>
+                    <div className="text-xs text-slate-500 truncate">
+                      {formatLeadershipLevelLabel(selectedMember.leadershipLevel)} ·{' '}
+                      {selectedMember.lineName}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {selectedMember.leaderUid === leader.uid && (
+                      <button
+                        type="button"
+                        onClick={() => onEditMember(selectedMember)}
+                        className="px-2 py-1 text-xs font-medium text-slate-700 border border-slate-300 rounded hover:bg-slate-50 cursor-pointer"
+                      >
+                        Editar
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setSelectedMemberId(null)}
+                      aria-label="Cerrar ficha"
+                      className="p-1 text-slate-400 hover:text-slate-700 rounded cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-3 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-medium text-slate-700">
+                      {formatWeekLabel(selectedWeek)}
+                    </span>
+                    <span className="font-mono font-bold tabular-nums text-slate-900">
+                      {calculateProgressPct(selectedLog)}%
+                    </span>
+                  </div>
+                  <div className="text-slate-600 font-mono tabular-nums space-y-1">
+                    <div>
+                      Audios: {selectedLog?.audioDiarioCount ?? 0}/7 · Dev:{' '}
+                      {selectedLog?.devocionalesCount ?? 0}/{WEEKLY_TARGETS.DEVOCIONALES}
+                    </div>
+                    <div>
+                      Lectura: {selectedLog?.resumenLecturaDone ? '1/1' : '0/1'} · Social:{' '}
+                      {selectedLog?.reunionSocialDone ? '1/1' : '0/1'}
+                    </div>
+                  </div>
+                  {selectedMember.leaderUid === leader.uid && (
+                    <button
+                      type="button"
+                      onClick={() => onAddUnderSponsor(selectedMember.id)}
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-[#0B1136] rounded-lg hover:bg-blue-950 cursor-pointer"
+                    >
+                      <UserPlus className="w-3.5 h-3.5" />
+                      Discipular bajo este miembro
+                    </button>
+                  )}
+                </div>
+              </aside>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 };
+
