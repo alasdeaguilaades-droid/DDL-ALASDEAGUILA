@@ -6,6 +6,7 @@ import {
   formatLeadershipLevelLabel,
   formatMonthLabel,
   getTodayDateStr,
+  MONTHLY_TARGETS,
   MonthClosure,
   NetworkMember,
   VALIDATION_LIMITS,
@@ -199,7 +200,7 @@ export const EvidenceModal: React.FC<EvidenceModalProps> = ({
           {/* Photo Picker */}
           <div className="space-y-1.5">
             <span className="block text-xs font-medium text-slate-700">
-              Fotografía de respaldo (Meta mensual: 16 fotos · 10% del escalafón)
+              Fotografía de respaldo (Meta mensual: {MONTHLY_TARGETS.EVIDENCIAS} fotos · 10% del escalafón)
             </span>
             <label className="block border border-dashed border-slate-300 rounded-xl p-4 text-center hover:border-blue-700 hover:bg-slate-50 transition-colors cursor-pointer">
               <input

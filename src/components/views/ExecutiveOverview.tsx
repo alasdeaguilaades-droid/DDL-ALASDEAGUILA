@@ -16,6 +16,7 @@ import {
 import {
   AppSection,
   calculateLevelOfferingAllocation,
+  calculateMonthlyEducationalPct,
   calculateMonthlyQualificationPoints,
   calculateProgressPct,
   DEFAULT_FUND_DISTRIBUTION,
@@ -200,12 +201,108 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
     };
   }, [activeMembers, members, progressByMemberAndWeek, selectedWeek]);
 
+  // Current month educational compliance:
+  // - Pastor / Pastor de Filial: all active members in the structure
+  // - Others: personal record (ownMemberRecord) + disciples in their line
+  const monthlyEducationalStats = useMemo(() => {
+    const downlinePool = activeMembers.length > 0 ? activeMembers : members;
+    const evaluatedMembers: NetworkMember[] = [];
+    const seenMemberIds = new Set<string>();
+
+    if (!canPastoralOverride && ownMemberRecord) {
+      evaluatedMembers.push(ownMemberRecord);
+      seenMemberIds.add(ownMemberRecord.id);
+    }
+
+    for (const m of downlinePool) {
+      if (!seenMemberIds.has(m.id)) {
+        evaluatedMembers.push(m);
+        seenMemberIds.add(m.id);
+      }
+    }
+
+    const total = evaluatedMembers.length;
+    const disciplesCount = evaluatedMembers.filter(
+      (m) => !ownMemberRecord || m.id !== ownMemberRecord.id
+    ).length;
+
+    let scopeLabel = `Todos los miembros (${total})`;
+    if (!canPastoralOverride) {
+      if (ownMemberRecord && disciplesCount > 0) {
+        scopeLabel = `Progreso personal y línea (${total})`;
+      } else if (ownMemberRecord) {
+        scopeLabel = 'Progreso personal';
+      } else {
+        scopeLabel = `Tu línea (${total})`;
+      }
+    }
+
+    if (total === 0) {
+      return {
+        globalPct: 0,
+        evaluatedCount: 0,
+        scopeLabel,
+      };
+    }
+
+    const logsByMemberWeek = new Map<string, Map<string, WeeklyProgress>>();
+    const registerLog = (log: WeeklyProgress) => {
+      if (getMonthKeyFromWeekKey(log.weekKey) !== currentMonthKey) return;
+      let weekMap = logsByMemberWeek.get(log.memberId);
+      if (!weekMap) {
+        weekMap = new Map<string, WeeklyProgress>();
+        logsByMemberWeek.set(log.memberId, weekMap);
+      }
+      weekMap.set(log.weekKey, log);
+    };
+
+    for (const log of progressLogs) registerLog(log);
+    for (const log of ownProgressLogs) registerLog(log);
+
+    let pctSum = 0;
+    for (const m of evaluatedMembers) {
+      const weekMap = logsByMemberWeek.get(m.id);
+      let audios = 0;
+      let devocionales = 0;
+      let resumenes = 0;
+      let sociales = 0;
+      if (weekMap) {
+        weekMap.forEach((l) => {
+          audios += l.audioDiarioCount;
+          devocionales += l.devocionalesCount;
+          if (l.resumenLecturaDone) resumenes += 1;
+          if (l.reunionSocialDone) sociales += 1;
+        });
+      }
+      pctSum += calculateMonthlyEducationalPct({
+        audios,
+        devocionales,
+        resumenes,
+        sociales,
+      });
+    }
+
+    return {
+      globalPct: Math.round(pctSum / total),
+      evaluatedCount: total,
+      scopeLabel,
+    };
+  }, [
+    canPastoralOverride,
+    ownMemberRecord,
+    activeMembers,
+    members,
+    progressLogs,
+    ownProgressLogs,
+    currentMonthKey,
+  ]);
+
   const monthEvidences = useMemo(
     () => evidences.filter((ev) => ev.eventDate.slice(0, 7) === selectedMonth),
     [evidences, selectedMonth]
   );
 
-  // Monthly qualification (90% Educational Pillars + 10% Photo Evidences [16 photos/month])
+  // Monthly qualification (90% Educational Pillars + 10% Photo Evidences [4 photos/month])
   const monthlyQualificationRows = useMemo(() => {
     const monthLogsByMember = new Map<string, WeeklyProgress[]>();
     for (const log of progressLogs) {
@@ -696,7 +793,7 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
     );
   }
 
-  const globalStatus = getComplianceStatus(weekStats.globalPct);
+  const globalStatus = getComplianceStatus(monthlyEducationalStats.globalPct);
 
   return (
     <div className="space-y-6">
@@ -772,14 +869,14 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
           </div>
           <div className="flex items-baseline gap-2.5">
             <span className="text-3xl font-bold font-mono tabular-nums text-slate-900">
-              {weekStats.globalPct}%
+              {monthlyEducationalStats.globalPct}%
             </span>
             <span className={`text-xs font-semibold ${globalStatus.textClass}`}>
               {globalStatus.label}
             </span>
           </div>
           <div className="text-xs text-slate-500">
-            Promedio de los 4 pilares ({formatWeekLabel(selectedWeek)})
+            {monthlyEducationalStats.scopeLabel} · {formatMonthLabel(currentMonthKey)}
           </div>
         </div>
 
@@ -1112,7 +1209,7 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
                 Escalafón Mensual (100 pts: 90% Modelo + 10% Fotos)
               </span>
               <span className="text-slate-500 font-mono">
-                30 audios · 12 dev (3/sem) · 4 resúmenes (1/sem) · 4 sociales (1/sem) · 16 fotos
+                30 audios · 12 dev (3/sem) · 4 resúmenes (1/sem) · 4 sociales (1/sem) · {MONTHLY_TARGETS.EVIDENCIAS} fotos
               </span>
             </div>
 

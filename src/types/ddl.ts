@@ -389,6 +389,27 @@ export function calculateProgressPct(progress?: WeeklyProgress | null): number {
   return Math.round(((audioScore + devScore + readingScore + socialScore) / 4) * 100);
 }
 
+/**
+ * Computes monthly Educational Model compliance (0-100) across the 4 educational pillars
+ * against MONTHLY_TARGETS (30 audios, 12 devocionales, 4 resúmenes, 4 reuniones sociales).
+ * Each pillar contributes 25%.
+ */
+export function calculateMonthlyEducationalPct(counts: {
+  audios: number;
+  devocionales: number;
+  resumenes: number;
+  sociales: number;
+}): number {
+  const audioScore = Math.min(1, Math.max(0, counts.audios) / MONTHLY_TARGETS.AUDIOS);
+  const devScore = Math.min(1, Math.max(0, counts.devocionales) / MONTHLY_TARGETS.DEVOCIONALES);
+  const readingScore = Math.min(1, Math.max(0, counts.resumenes) / MONTHLY_TARGETS.RESUMENES);
+  const socialScore = Math.min(
+    1,
+    Math.max(0, counts.sociales) / MONTHLY_TARGETS.REUNIONES_SOCIALES
+  );
+  return Math.round(((audioScore + devScore + readingScore + socialScore) / 4) * 100);
+}
+
 export function getComplianceStatus(pct: number): {
   label: string;
   textClass: string;
@@ -441,7 +462,7 @@ export const MONTHLY_TARGETS = {
   DEVOCIONALES: 12,
   RESUMENES: 4,
   REUNIONES_SOCIALES: 4,
-  EVIDENCIAS: 16,
+  EVIDENCIAS: 4,
   MAX_POINTS: 100,
 } as const;
 
@@ -481,14 +502,14 @@ export const QUALIFICATION_TIERS: QualificationTier[] = [
     minPoints: 75,
     maxPoints: 89,
     pctRange: '75% – 89%',
-    summary: 'Alto cumplimiento hacia 30 audios, 12 devocionales, 4 resúmenes, 4 sociales y 16 fotos.',
+    summary: 'Alto cumplimiento hacia 30 audios, 12 devocionales, 4 resúmenes, 4 sociales y 4 fotos.',
   },
   {
     level: 'Líder Pastoral',
     minPoints: 90,
     maxPoints: 100,
     pctRange: '90% – 100%',
-    summary: 'Excelencia mensual completa (90% pilares + 10% con 16 evidencias fotográficas).',
+    summary: 'Excelencia mensual completa (90% pilares + 10% con 4 evidencias fotográficas).',
   },
 ];
 
