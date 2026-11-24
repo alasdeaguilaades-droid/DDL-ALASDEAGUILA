@@ -1,0 +1,676 @@
+{
+  "entities": {
+    "LeaderProfile": {
+      "title": "LeaderProfile",
+      "description": "Perfil operacional del líder en la plataforma DDL Alas de Águila AD.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID de Firebase Authentication del líder."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100,
+          "description": "Nombre completo del líder."
+        },
+        "leadershipLevel": {
+          "type": "string",
+          "enum": [
+            "Oyente",
+            "Miembro",
+            "Discípulo",
+            "Líder de Línea",
+            "Líder Pastoral",
+            "Pastor de Filial",
+            "Pastor"
+          ],
+          "description": "Nivel de liderazgo actual dentro de DDL Alas de Águila AD."
+        },
+        "branch": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100,
+          "description": "Iglesia local o filial a la que pertenece el líder."
+        },
+        "ministryGoal": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 240,
+          "description": "Meta ministerial o enfoque de discipulado."
+        },
+        "photoURL": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500,
+          "description": "URL de avatar de Google."
+        },
+        "sponsorLeaderUid": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128,
+          "description": "UID del líder discipulador directo si se vinculó con código de invitación."
+        },
+        "linkedMemberId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128,
+          "description": "ID del documento en /members/ que representa a este líder en su línea ascendente."
+        },
+        "uplineUids": {
+          "type": "array",
+          "description": "Lista acotada (máx 15) de UIDs de líderes ascendentes en la línea discipular."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "leadershipLevel",
+        "branch",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LeaderPrivateContact": {
+      "title": "LeaderPrivateContact",
+      "description": "Información de contacto privada (PII) aislada del líder.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 150
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "updatedAt"]
+    },
+    "NetworkMember": {
+      "title": "NetworkMember",
+      "description": "Miembro asignado en la línea discipular del líder.",
+      "type": "object",
+      "properties": {
+        "leaderUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "leadershipLevel": {
+          "type": "string",
+          "enum": [
+            "Oyente",
+            "Miembro",
+            "Discípulo",
+            "Líder de Línea",
+            "Líder Pastoral",
+            "Pastor de Filial",
+            "Pastor"
+          ]
+        },
+        "sponsorMemberId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "lineName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Activo", "En Seguimiento", "Inactivo"]
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "joinedDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "linkedUid": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128,
+          "description": "UID de la cuenta propia del miembro si ya reclamó su código de invitación."
+        },
+        "inviteCode": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32,
+          "description": "Código de invitación generado para vincular este miembro."
+        },
+        "uplineUids": {
+          "type": "array",
+          "description": "Lista acotada (máx 15) de UIDs de líderes ascendentes autorizados a consultar este miembro."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "leaderUid",
+        "fullName",
+        "leadershipLevel",
+        "sponsorMemberId",
+        "lineName",
+        "status",
+        "joinedDate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WeeklyProgress": {
+      "title": "WeeklyProgress",
+      "description": "Registro estadístico semanal del modelo educativo por miembro.",
+      "type": "object",
+      "properties": {
+        "leaderUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "memberId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "weekKey": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-W\\d{2}$"
+        },
+        "audioDiarioCount": {
+          "type": "integer",
+          "description": "Cantidad de audios diarios escuchados en la semana (0 a 10 para permitir recuperación hasta 30 mensuales)."
+        },
+        "devocionalesCount": {
+          "type": "integer",
+          "description": "Cantidad de devocionales virtuales asistidos en la semana (0 a 3)."
+        },
+        "resumenLecturaDone": {
+          "type": "boolean",
+          "description": "Indica si entregó el resumen de lectura semanal."
+        },
+        "resumenLecturaTema": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 160
+        },
+        "reunionSocialDone": {
+          "type": "boolean",
+          "description": "Indica si asistió a la Reunión Social Semanal."
+        },
+        "memberUid": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128,
+          "description": "UID del miembro vinculado (si tiene cuenta) para permitirle consultar su propio progreso."
+        },
+        "uplineUids": {
+          "type": "array",
+          "description": "Lista acotada (máx 15) de UIDs ascendentes en la línea discipular."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "leaderUid",
+        "memberId",
+        "weekKey",
+        "audioDiarioCount",
+        "devocionalesCount",
+        "resumenLecturaDone",
+        "reunionSocialDone",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WorkEvidence": {
+      "title": "WorkEvidence",
+      "description": "Fotografía de evidencia de la labor ministerial y educativa del líder.",
+      "type": "object",
+      "properties": {
+        "leaderUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "Reunión Social Semanal",
+            "Devocional Virtual",
+            "Resumen de Lectura",
+            "Audio Diario / Discipulado",
+            "Visita / Evangelismo"
+          ]
+        },
+        "eventDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "memberId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "lineName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "description": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "imageDataUrl": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 450000
+        },
+        "uplineUids": {
+          "type": "array",
+          "description": "Lista acotada (máx 15) de UIDs ascendentes en la línea discipular."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "leaderUid",
+        "title",
+        "category",
+        "eventDate",
+        "memberId",
+        "description",
+        "imageDataUrl",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Invitation": {
+      "title": "Invitation",
+      "description": "Código de invitación único para vincular un miembro registrado a su cuenta propia sin duplicarlo.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^DDL-[A-Z0-9]{6}$"
+        },
+        "issuerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "issuerName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "issuerUplineUids": {
+          "type": "array",
+          "description": "Lista acotada (máx 14) de UIDs ascendentes del líder emisor."
+        },
+        "memberId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "memberName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "lineName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "leadershipLevel": {
+          "type": "string",
+          "enum": [
+            "Oyente",
+            "Miembro",
+            "Discípulo",
+            "Líder de Línea",
+            "Líder Pastoral",
+            "Pastor de Filial",
+            "Pastor"
+          ]
+        },
+        "branch": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "claimedByUid": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "code",
+        "issuerUid",
+        "issuerName",
+        "issuerUplineUids",
+        "memberId",
+        "memberName",
+        "lineName",
+        "leadershipLevel",
+        "branch",
+        "claimedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MonthClosure": {
+      "title": "MonthClosure",
+      "description": "Registro de cierre mensual emitido por Pastor General o Pastor de Filial para bloquear modificaciones de líderes no pastorales.",
+      "type": "object",
+      "properties": {
+        "pastorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "pastorName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "pastorLevel": {
+          "type": "string",
+          "enum": ["Pastor de Filial", "Pastor"]
+        },
+        "monthKey": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^\\d{4}-\\d{2}$"
+        },
+        "closed": {
+          "type": "boolean"
+        },
+        "closedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "pastorUid",
+        "pastorName",
+        "pastorLevel",
+        "monthKey",
+        "closed",
+        "closedAt",
+        "updatedAt"
+      ]
+    },
+    "OfferingRecord": {
+      "title": "OfferingRecord",
+      "description": "Registro de ofrenda o ingreso promovido por una línea discipular para el Fondo General DDL.",
+      "type": "object",
+      "properties": {
+        "leaderUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "leaderName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "leaderLevel": {
+          "type": "string",
+          "enum": [
+            "Oyente",
+            "Miembro",
+            "Discípulo",
+            "Líder de Línea",
+            "Líder Pastoral",
+            "Pastor de Filial",
+            "Pastor"
+          ]
+        },
+        "lineName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "branch": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "amount": {
+          "type": "number",
+          "description": "Monto positivo de la ofrenda o ingreso registrado."
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "Ofrenda de Línea Discipular",
+            "Ofrenda de Reunión Social",
+            "Diezmo / Primicia",
+            "Aporte para Proyecto / Infraestructura",
+            "Ofrenda Misionera / Ayuda Social"
+          ]
+        },
+        "offeringDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "monthKey": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^\\d{4}-\\d{2}$"
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "uplineUids": {
+          "type": "array",
+          "description": "Lista acotada (máx 15) de UIDs ascendentes autorizados (Pastor / Pastor de Filial)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "leaderUid",
+        "leaderName",
+        "leaderLevel",
+        "lineName",
+        "branch",
+        "amount",
+        "category",
+        "offeringDate",
+        "monthKey",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FundDistributionSettings": {
+      "title": "FundDistributionSettings",
+      "description": "Configuración de porcentajes de distribución del Fondo General DDL controlada por Pastor General o Pastor de Filial.",
+      "type": "object",
+      "properties": {
+        "pastorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ahorroGeneral": {
+          "type": "number"
+        },
+        "ayudaSocial": {
+          "type": "number"
+        },
+        "proyectosInfraestructura": {
+          "type": "number"
+        },
+        "lideresPastorales": {
+          "type": "number"
+        },
+        "pastorYFilial": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "pastorUid",
+        "ahorroGeneral",
+        "ayudaSocial",
+        "proyectosInfraestructura",
+        "lideresPastorales",
+        "pastorYFilial",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/leaders/{leaderId}": {
+      "schema": { "$ref": "#/entities/LeaderProfile" },
+      "description": "Perfiles públicos/operacionales de los líderes registrados."
+    },
+    "/leaders/{leaderId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/LeaderPrivateContact" },
+      "description": "Información privada (email, teléfono) aislada del líder."
+    },
+    "/members/{memberId}": {
+      "schema": { "$ref": "#/entities/NetworkMember" },
+      "description": "Miembros asignados en las líneas discipulares."
+    },
+    "/weeklyProgress/{progressId}": {
+      "schema": { "$ref": "#/entities/WeeklyProgress" },
+      "description": "Registros semanales del modelo educativo por miembro."
+    },
+    "/evidences/{evidenceId}": {
+      "schema": { "$ref": "#/entities/WorkEvidence" },
+      "description": "Evidencias fotográficas de la labor de liderazgo."
+    },
+    "/invitations/{code}": {
+      "schema": { "$ref": "#/entities/Invitation" },
+      "description": "Códigos de invitación para vincular cuentas de miembros sin duplicar registros."
+    },
+    "/monthClosures/{closureId}": {
+      "schema": { "$ref": "#/entities/MonthClosure" },
+      "description": "Cierres de mes controlados por Pastor General o Pastor de Filial."
+    },
+    "/offerings/{offeringId}": {
+      "schema": { "$ref": "#/entities/OfferingRecord" },
+      "description": "Ofrendas e ingresos promovidos por cada línea discipular."
+    },
+    "/fundSettings/{pastorUid}": {
+      "schema": { "$ref": "#/entities/FundDistributionSettings" },
+      "description": "Porcentajes de distribución del Fondo General DDL por autoridad pastoral."
+    }
+  }
+}

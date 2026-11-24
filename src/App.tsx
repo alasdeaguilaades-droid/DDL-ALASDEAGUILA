@@ -1,0 +1,797 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged, signOut, User } from 'firebase/auth';
+import { AuthGate } from './components/AuthGate';
+import { DashboardLayout } from './components/DashboardLayout';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { EvidenceModal } from './components/modals/EvidenceModal';
+import { MemberModal } from './components/modals/MemberModal';
+import { OfferingModal } from './components/modals/OfferingModal';
+import { EducationalModelView } from './components/views/EducationalModelView';
+import { EvidenceGalleryView } from './components/views/EvidenceGalleryView';
+import { ExecutiveOverview } from './components/views/ExecutiveOverview';
+import { GeneralFundView } from './components/views/GeneralFundView';
+import { LeaderProfileView } from './components/views/LeaderProfileView';
+import { MembersDirectoryView } from './components/views/MembersDirectoryView';
+import { SponsorshipTreeView } from './components/views/SponsorshipTreeView';
+import { auth } from './firebase/config';
+import {
+  applyLeaderQualifiedLevel,
+  batchApplyMemberLevels,
+  createNetworkMember,
+  createOfferingRecord,
+  createWorkEvidence,
+  deleteNetworkMember,
+  deleteOfferingRecord,
+  deleteWorkEvidence,
+  fetchLeaderPrivateContact,
+  fetchLeaderProfile,
+  generateMemberInvitationCode,
+  saveFundSettings,
+  setMonthClosureStatus,
+  subscribeToEvidences,
+  subscribeToFundSettings,
+  subscribeToMembers,
+  subscribeToMonthClosures,
+  subscribeToOfferings,
+  subscribeToOwnLinkedRecord,
+  subscribeToOwnOfferings,
+  subscribeToWeeklyProgress,
+  updateLeaderProfileData,
+  updateNetworkMember,
+  upsertWeeklyProgress,
+} from './firebase/ddlService';
+import {
+  AppSection,
+  DEFAULT_FUND_DISTRIBUTION,
+  EvidenceCategory,
+  formatMonthLabel,
+  FundDistributionPercentages,
+  getIsoWeekKey,
+  getMonthKeyFromWeekKey,
+  getRecentMonthKeys,
+  getRecentWeekKeys,
+  isExemptLeadershipLevel,
+  LeaderPrivateContact,
+  LeaderProfile,
+  LeadershipLevel,
+  MemberStatus,
+  MonthClosure,
+  NetworkMember,
+  OfferingCategory,
+  OfferingRecord,
+  WeeklyProgress,
+  WorkEvidence,
+} from './types/ddl';
+
+function AppShell() {
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+
+  const [leaderProfile, setLeaderProfile] = useState<LeaderProfile | null>(null);
+  const [privateContact, setPrivateContact] = useState<LeaderPrivateContact | null>(null);
+  const [profileLoading, setProfileLoading] = useState(false);
+
+  const [members, setMembers] = useState<NetworkMember[]>([]);
+  const [progressLogs, setProgressLogs] = useState<WeeklyProgress[]>([]);
+  const [evidences, setEvidences] = useState<WorkEvidence[]>([]);
+  const [ownMemberRecord, setOwnMemberRecord] = useState<NetworkMember | null>(null);
+  const [ownProgressLogs, setOwnProgressLogs] = useState<WeeklyProgress[]>([]);
+  const [monthClosures, setMonthClosures] = useState<MonthClosure[]>([]);
+  const [offerings, setOfferings] = useState<OfferingRecord[]>([]);
+  const [ownOfferings, setOwnOfferings] = useState<OfferingRecord[]>([]);
+  const [fundDistribution, setFundDistribution] = useState<FundDistributionPercentages>(
+    () => ({ ...DEFAULT_FUND_DISTRIBUTION })
+  );
+  const [dataLoading, setDataLoading] = useState(true);
+  const [fundLoading, setFundLoading] = useState(false);
+  const [asyncError, setAsyncError] = useState<Error | null>(null);
+
+  const [activeSection, setActiveSection] = useState<AppSection>('overview');
+  const recentWeeks = useMemo(() => getRecentWeekKeys(6), []);
+  const [selectedWeek, setSelectedWeek] = useState<string>(() => getIsoWeekKey());
+
+  // Modals
+  const [memberModalOpen, setMemberModalOpen] = useState(false);
+  const [editingMember, setEditingMember] = useState<NetworkMember | null>(null);
+  const [defaultSponsorId, setDefaultSponsorId] = useState<string>('ROOT');
+  const [evidenceModalOpen, setEvidenceModalOpen] = useState(false);
+  const [offeringModalOpen, setOfferingModalOpen] = useState(false);
+  const [offeringNotice, setOfferingNotice] = useState<string | null>(null);
+
+  const isPastoralRole = leaderProfile
+    ? isExemptLeadershipLevel(leaderProfile.leadershipLevel)
+    : false;
+
+  const closedMonthsMap = useMemo(() => {
+    const map = new Map<string, MonthClosure>();
+    for (const c of monthClosures) {
+      if (c.closed) {
+        map.set(c.monthKey, c);
+      }
+    }
+    return map;
+  }, [monthClosures]);
+
+  const watchedMonthKeys = useMemo(() => {
+    const set = new Set<string>(getRecentMonthKeys(6));
+    set.add(getMonthKeyFromWeekKey(selectedWeek));
+    return Array.from(set);
+  }, [selectedWeek]);
+
+  // Throw async listener errors into ErrorBoundary
+  if (asyncError) {
+    throw asyncError;
+  }
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      setFirebaseUser(user);
+      if (!user) {
+        setLeaderProfile(null);
+        setPrivateContact(null);
+        setMembers([]);
+        setProgressLogs([]);
+        setEvidences([]);
+        setOwnMemberRecord(null);
+        setOwnProgressLogs([]);
+        setMonthClosures([]);
+        setOfferings([]);
+        setOwnOfferings([]);
+        setFundDistribution({ ...DEFAULT_FUND_DISTRIBUTION });
+        setAuthReady(true);
+        return;
+      }
+
+      setProfileLoading(true);
+      try {
+        const profile = await fetchLeaderProfile(user.uid);
+        setLeaderProfile(profile);
+        if (profile) {
+          const contact = await fetchLeaderPrivateContact(user.uid);
+          setPrivateContact(contact);
+        }
+      } catch (err) {
+        setAsyncError(err instanceof Error ? err : new Error(String(err)));
+      } finally {
+        setProfileLoading(false);
+        setAuthReady(true);
+      }
+    });
+
+    return () => unsubscribe();
+  }, []);
+
+  // Attach real-time Firestore listeners ONLY when authenticated and profile exists
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !leaderProfile) {
+      return;
+    }
+
+    setDataLoading(true);
+    let membersReady = false;
+    let progressReady = false;
+    let evidencesReady = false;
+
+    const checkAllLoaded = () => {
+      if (membersReady && progressReady && evidencesReady) {
+        setDataLoading(false);
+      }
+    };
+
+    const unsubMembers = subscribeToMembers(
+      firebaseUser.uid,
+      (items) => {
+        setMembers(items);
+        membersReady = true;
+        checkAllLoaded();
+      },
+      (err) => setAsyncError(err),
+      leaderProfile.linkedMemberId
+    );
+
+    const unsubProgress = subscribeToWeeklyProgress(
+      firebaseUser.uid,
+      (items) => {
+        setProgressLogs(items);
+        progressReady = true;
+        checkAllLoaded();
+      },
+      (err) => setAsyncError(err)
+    );
+
+    const unsubEvidences = subscribeToEvidences(
+      firebaseUser.uid,
+      (items) => {
+        setEvidences(items);
+        evidencesReady = true;
+        checkAllLoaded();
+      },
+      (err) => setAsyncError(err)
+    );
+
+    let unsubOwnRecord: (() => void) | undefined;
+    if (leaderProfile.linkedMemberId) {
+      unsubOwnRecord = subscribeToOwnLinkedRecord(
+        firebaseUser.uid,
+        leaderProfile.linkedMemberId,
+        recentWeeks,
+        setOwnMemberRecord,
+        setOwnProgressLogs,
+        (err) => setAsyncError(err)
+      );
+    } else {
+      setOwnMemberRecord(null);
+      setOwnProgressLogs([]);
+    }
+
+    return () => {
+      unsubMembers();
+      unsubProgress();
+      unsubEvidences();
+      if (unsubOwnRecord) unsubOwnRecord();
+    };
+  }, [authReady, firebaseUser, leaderProfile, recentWeeks]);
+
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !leaderProfile) {
+      return;
+    }
+    const unsubClosures = subscribeToMonthClosures(
+      leaderProfile,
+      watchedMonthKeys,
+      setMonthClosures,
+      (err) => setAsyncError(err)
+    );
+    return () => unsubClosures();
+  }, [authReady, firebaseUser, leaderProfile, watchedMonthKeys]);
+
+  useEffect(() => {
+    if (leaderProfile && !isPastoralRole && activeSection === 'fund') {
+      setActiveSection('overview');
+    }
+  }, [leaderProfile, isPastoralRole, activeSection]);
+
+  // Offerings & Fund Settings listeners
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !leaderProfile) {
+      setOfferings([]);
+      setOwnOfferings([]);
+      setFundDistribution({ ...DEFAULT_FUND_DISTRIBUTION });
+      setFundLoading(false);
+      return;
+    }
+
+    if (!isPastoralRole) {
+      setOfferings([]);
+      setFundDistribution({ ...DEFAULT_FUND_DISTRIBUTION });
+      setFundLoading(false);
+      const unsubOwnOfferings = subscribeToOwnOfferings(
+        firebaseUser.uid,
+        (items) => setOwnOfferings(items),
+        (err) => setAsyncError(err)
+      );
+      return () => unsubOwnOfferings();
+    }
+
+    setOwnOfferings([]);
+    setFundLoading(true);
+    const unsubOfferings = subscribeToOfferings(
+      firebaseUser.uid,
+      (items) => {
+        setOfferings(items);
+        setFundLoading(false);
+      },
+      (err) => setAsyncError(err)
+    );
+
+    const unsubFundSettings = subscribeToFundSettings(
+      firebaseUser.uid,
+      (pct) => setFundDistribution(pct),
+      (err) => setAsyncError(err)
+    );
+
+    return () => {
+      unsubOfferings();
+      unsubFundSettings();
+    };
+  }, [authReady, firebaseUser, leaderProfile, isPastoralRole]);
+
+  const handleOpenNewMember = (sponsorId: string = 'ROOT') => {
+    setEditingMember(null);
+    setDefaultSponsorId(sponsorId);
+    setMemberModalOpen(true);
+  };
+
+  const handleEditMember = (member: NetworkMember) => {
+    setEditingMember(member);
+    setDefaultSponsorId(member.sponsorMemberId);
+    setMemberModalOpen(true);
+  };
+
+  const handleSaveMember = async (data: {
+    fullName: string;
+    leadershipLevel: LeadershipLevel;
+    sponsorMemberId: string;
+    lineName: string;
+    status: MemberStatus;
+    phone: string;
+    notes: string;
+    joinedDate: string;
+    generateInvite?: boolean;
+  }) => {
+    if (!firebaseUser || !leaderProfile) return;
+    if (editingMember) {
+      await updateNetworkMember(editingMember.id, {
+        fullName: data.fullName,
+        leadershipLevel: data.leadershipLevel,
+        sponsorMemberId: data.sponsorMemberId,
+        lineName: data.lineName,
+        status: data.status,
+        phone: data.phone,
+        notes: data.notes,
+        joinedDate: data.joinedDate,
+      });
+    } else {
+      const newMemberId = await createNetworkMember({
+        leaderUid: firebaseUser.uid,
+        fullName: data.fullName,
+        leadershipLevel: data.leadershipLevel,
+        sponsorMemberId: data.sponsorMemberId,
+        lineName: data.lineName,
+        status: data.status,
+        phone: data.phone,
+        notes: data.notes,
+        joinedDate: data.joinedDate,
+        uplineUids: leaderProfile.uplineUids ?? [],
+      });
+
+      if (data.generateInvite && newMemberId) {
+        const nowPlaceholder = {
+          seconds: Math.floor(Date.now() / 1000),
+          nanoseconds: 0,
+        } as NetworkMember['createdAt'];
+        await generateMemberInvitationCode({
+          leader: leaderProfile,
+          member: {
+            id: newMemberId,
+            leaderUid: firebaseUser.uid,
+            fullName: data.fullName,
+            leadershipLevel: data.leadershipLevel,
+            sponsorMemberId: data.sponsorMemberId,
+            lineName: data.lineName,
+            status: data.status,
+            phone: data.phone,
+            notes: data.notes,
+            joinedDate: data.joinedDate,
+            createdAt: nowPlaceholder,
+            updatedAt: nowPlaceholder,
+          },
+        });
+      }
+    }
+  };
+
+  const handleDeleteMember = async (member: NetworkMember) => {
+    if (!firebaseUser) return;
+    await deleteNetworkMember(
+      firebaseUser.uid,
+      member.id,
+      member.sponsorMemberId,
+      member.inviteCode
+    );
+  };
+
+  const handleGenerateInvite = async (member: NetworkMember): Promise<string> => {
+    if (!leaderProfile) throw new Error('Perfil no disponible.');
+    return generateMemberInvitationCode({ leader: leaderProfile, member });
+  };
+
+  const handleSaveWeeklyProgress = async (params: {
+    memberId: string;
+    audioDiarioCount: number;
+    devocionalesCount: number;
+    resumenLecturaDone: boolean;
+    resumenLecturaTema: string;
+    reunionSocialDone: boolean;
+  }) => {
+    if (!firebaseUser || !leaderProfile) return;
+    const monthKey = getMonthKeyFromWeekKey(selectedWeek);
+    const closure = closedMonthsMap.get(monthKey);
+    if (closure && !isPastoralRole) {
+      throw new Error(
+        `El mes ${formatMonthLabel(monthKey)} ya fue cerrado por ${closure.pastorName}. Solo el Pastor General o Pastor de Filial pueden modificar avances después del cierre.`
+      );
+    }
+
+    const targetMember = members.find((m) => m.id === params.memberId);
+    await upsertWeeklyProgress({
+      leaderUid: targetMember?.leaderUid || firebaseUser.uid,
+      weekKey: selectedWeek,
+      memberUid: targetMember?.linkedUid || '',
+      uplineUids: targetMember?.uplineUids ?? leaderProfile.uplineUids ?? [],
+      ...params,
+    });
+  };
+
+  const handleSaveOwnProgress = async (params: {
+    audioDiarioCount: number;
+    devocionalesCount: number;
+    resumenLecturaDone: boolean;
+    resumenLecturaTema: string;
+    reunionSocialDone: boolean;
+  }) => {
+    if (!firebaseUser || !ownMemberRecord) return;
+    const monthKey = getMonthKeyFromWeekKey(selectedWeek);
+    const closure = closedMonthsMap.get(monthKey);
+    if (closure && !isPastoralRole) {
+      throw new Error(
+        `El mes ${formatMonthLabel(monthKey)} ya fue cerrado por ${closure.pastorName}. Solo el Pastor General o Pastor de Filial pueden modificar avances después del cierre.`
+      );
+    }
+
+    await upsertWeeklyProgress({
+      leaderUid: ownMemberRecord.leaderUid,
+      memberId: ownMemberRecord.id,
+      weekKey: selectedWeek,
+      memberUid: firebaseUser.uid,
+      uplineUids: ownMemberRecord.uplineUids ?? [],
+      ...params,
+    });
+  };
+
+  const handleSaveEvidence = async (data: {
+    title: string;
+    category: EvidenceCategory;
+    eventDate: string;
+    memberId: string;
+    lineName: string;
+    description: string;
+    imageDataUrl: string;
+  }) => {
+    if (!firebaseUser || !leaderProfile) return;
+    const monthKey = data.eventDate.slice(0, 7);
+    const closure = closedMonthsMap.get(monthKey);
+    if (closure && !isPastoralRole) {
+      throw new Error(
+        `El mes ${formatMonthLabel(monthKey)} ya fue cerrado por ${closure.pastorName}. Solo el Pastor General o Pastor de Filial pueden agregar evidencias tras el cierre.`
+      );
+    }
+
+    const targetMember =
+      data.memberId !== 'GENERAL'
+        ? members.find((m) => m.id === data.memberId) ??
+          (ownMemberRecord?.id === data.memberId ? ownMemberRecord : undefined)
+        : undefined;
+
+    const mergedUplines = Array.from(
+      new Set([
+        ...(leaderProfile.uplineUids ?? []),
+        ...(targetMember?.uplineUids ?? []),
+        ...(targetMember && targetMember.leaderUid !== firebaseUser.uid
+          ? [targetMember.leaderUid]
+          : []),
+        ...(targetMember?.linkedUid && targetMember.linkedUid !== firebaseUser.uid
+          ? [targetMember.linkedUid]
+          : []),
+      ])
+    );
+
+    await createWorkEvidence({
+      leaderUid: firebaseUser.uid,
+      uplineUids: mergedUplines,
+      ...data,
+    });
+  };
+
+  const handleDeleteEvidence = async (evidenceId: string) => {
+    const target = evidences.find((ev) => ev.id === evidenceId);
+    if (target) {
+      const monthKey = target.eventDate.slice(0, 7);
+      const closure = closedMonthsMap.get(monthKey);
+      if (closure && !isPastoralRole) {
+        throw new Error(
+          `El mes ${formatMonthLabel(monthKey)} está cerrado. Solo Pastor General o Pastor de Filial pueden modificar evidencias.`
+        );
+      }
+    }
+    await deleteWorkEvidence(evidenceId);
+  };
+
+  const handleToggleMonthClosure = async (monthKey: string, closed: boolean) => {
+    if (!leaderProfile) return;
+    await setMonthClosureStatus({
+      pastor: leaderProfile,
+      monthKey,
+      closed,
+    });
+  };
+
+  const handleUpdateLeaderProfile = async (data: {
+    displayName: string;
+    leadershipLevel: LeadershipLevel;
+    branch: string;
+    ministryGoal: string;
+    phone: string;
+    email: string;
+  }) => {
+    if (!firebaseUser || !leaderProfile) return;
+    await updateLeaderProfileData({
+      uid: firebaseUser.uid,
+      displayName: data.displayName,
+      leadershipLevel: data.leadershipLevel,
+      branch: data.branch,
+      ministryGoal: data.ministryGoal,
+      photoURL: leaderProfile.photoURL,
+      email: data.email,
+      phone: data.phone,
+    });
+
+    const refreshed = await fetchLeaderProfile(firebaseUser.uid);
+    if (refreshed) setLeaderProfile(refreshed);
+    const refreshedContact = await fetchLeaderPrivateContact(firebaseUser.uid);
+    if (refreshedContact) setPrivateContact(refreshedContact);
+  };
+
+  const handleApplyMemberLevels = async (
+    updates: { memberId: string; leadershipLevel: LeadershipLevel }[]
+  ) => {
+    await batchApplyMemberLevels(updates);
+  };
+
+  const handleOverrideMemberLevel = async (
+    memberId: string,
+    nextLevel: LeadershipLevel
+  ) => {
+    await batchApplyMemberLevels([{ memberId, leadershipLevel: nextLevel }]);
+  };
+
+  const handleApplyLeaderLevel = async (nextLevel: LeadershipLevel) => {
+    if (!firebaseUser) return;
+    await applyLeaderQualifiedLevel(firebaseUser.uid, nextLevel);
+    const refreshed = await fetchLeaderProfile(firebaseUser.uid);
+    if (refreshed) setLeaderProfile(refreshed);
+  };
+
+  const handleSaveOffering = async (data: {
+    lineName: string;
+    amount: number;
+    category: OfferingCategory;
+    offeringDate: string;
+    notes: string;
+  }) => {
+    if (!firebaseUser || !leaderProfile) return;
+    const mergedUplines = Array.from(
+      new Set([
+        ...(leaderProfile.uplineUids ?? []),
+        ...(ownMemberRecord?.uplineUids ?? []),
+        ...(ownMemberRecord && ownMemberRecord.leaderUid !== firebaseUser.uid
+          ? [ownMemberRecord.leaderUid]
+          : []),
+      ])
+    );
+
+    await createOfferingRecord({
+      leader: leaderProfile,
+      lineName: data.lineName,
+      amount: data.amount,
+      category: data.category,
+      offeringDate: data.offeringDate,
+      notes: data.notes,
+      uplineUids: mergedUplines,
+    });
+
+    setOfferingNotice(
+      `Ofrenda registrada para la línea "${data.lineName}" (${data.offeringDate}).`
+    );
+  };
+
+  const handleDeleteOffering = async (offeringId: string) => {
+    await deleteOfferingRecord(offeringId);
+  };
+
+  const handleSaveFundDistribution = async (next: FundDistributionPercentages) => {
+    if (!leaderProfile) return;
+    await saveFundSettings(leaderProfile, next);
+  };
+
+  if (!authReady || profileLoading) {
+    return (
+      <AuthGate
+        firebaseUser={firebaseUser}
+        authLoading={true}
+        needsProfile={false}
+        onProfileCreated={setLeaderProfile}
+      />
+    );
+  }
+
+  if (!firebaseUser || !leaderProfile) {
+    return (
+      <AuthGate
+        firebaseUser={firebaseUser}
+        authLoading={false}
+        needsProfile={Boolean(firebaseUser && !leaderProfile)}
+        onProfileCreated={async (profile) => {
+          setLeaderProfile(profile);
+          if (firebaseUser) {
+            const contact = await fetchLeaderPrivateContact(firebaseUser.uid);
+            setPrivateContact(contact);
+          }
+        }}
+      />
+    );
+  }
+
+  return (
+    <>
+      <DashboardLayout
+        leader={leaderProfile}
+        activeSection={activeSection}
+        onSelectSection={setActiveSection}
+        selectedWeek={selectedWeek}
+        availableWeeks={recentWeeks}
+        onChangeWeek={setSelectedWeek}
+        onOpenNewMember={() => handleOpenNewMember('ROOT')}
+        onSignOut={() => void signOut(auth)}
+      >
+        {activeSection === 'overview' && (
+          <ExecutiveOverview
+            leader={leaderProfile}
+            members={members}
+            progressLogs={progressLogs}
+            evidences={evidences}
+            ownMemberRecord={ownMemberRecord}
+            ownProgressLogs={ownProgressLogs}
+            closedMonths={closedMonthsMap}
+            offerings={isPastoralRole ? offerings : ownOfferings}
+            fundDistribution={fundDistribution}
+            selectedWeek={selectedWeek}
+            recentWeeks={recentWeeks}
+            loading={dataLoading}
+            onNavigate={setActiveSection}
+            onOpenNewMember={() => handleOpenNewMember('ROOT')}
+            onOpenNewEvidence={() => setEvidenceModalOpen(true)}
+            onOpenNewOffering={() => {
+              setOfferingNotice(null);
+              setOfferingModalOpen(true);
+            }}
+            offeringNotice={offeringNotice}
+            onApplyMemberLevels={handleApplyMemberLevels}
+            onApplyLeaderLevel={handleApplyLeaderLevel}
+            onToggleMonthClosure={handleToggleMonthClosure}
+          />
+        )}
+
+        {activeSection === 'tree' && (
+          <SponsorshipTreeView
+            leader={leaderProfile}
+            members={members}
+            progressLogs={progressLogs}
+            selectedWeek={selectedWeek}
+            closedMonths={closedMonthsMap}
+            onAddUnderSponsor={(sponsorId) => handleOpenNewMember(sponsorId)}
+            onEditMember={handleEditMember}
+            onQuickSaveProgress={handleSaveWeeklyProgress}
+            onGenerateInvite={handleGenerateInvite}
+            onOverrideMemberLevel={handleOverrideMemberLevel}
+          />
+        )}
+
+        {activeSection === 'education' && (
+          <EducationalModelView
+            currentLeaderUid={leaderProfile.uid}
+            isPastoralRole={isPastoralRole}
+            closedMonths={closedMonthsMap}
+            members={members}
+            progressLogs={progressLogs}
+            ownMemberRecord={ownMemberRecord}
+            ownProgressLogs={ownProgressLogs}
+            selectedWeek={selectedWeek}
+            availableWeeks={recentWeeks}
+            onChangeWeek={setSelectedWeek}
+            onSaveProgress={handleSaveWeeklyProgress}
+            onSaveOwnProgress={handleSaveOwnProgress}
+            onOpenNewMember={() => handleOpenNewMember('ROOT')}
+          />
+        )}
+
+        {activeSection === 'members' && (
+          <MembersDirectoryView
+            leader={leaderProfile}
+            members={members}
+            progressLogs={progressLogs}
+            selectedWeek={selectedWeek}
+            onAddNewMember={(sponsorId) => handleOpenNewMember(sponsorId || 'ROOT')}
+            onEditMember={handleEditMember}
+            onDeleteMember={handleDeleteMember}
+            onGenerateInvite={handleGenerateInvite}
+            onOverrideMemberLevel={handleOverrideMemberLevel}
+          />
+        )}
+
+        {activeSection === 'evidences' && (
+          <EvidenceGalleryView
+            evidences={evidences}
+            members={members}
+            currentLeaderUid={leaderProfile.uid}
+            isPastoralRole={isPastoralRole}
+            closedMonths={closedMonthsMap}
+            onOpenNewEvidence={() => setEvidenceModalOpen(true)}
+            onDeleteEvidence={handleDeleteEvidence}
+          />
+        )}
+
+        {activeSection === 'fund' && isPastoralRole && (
+          <GeneralFundView
+            leader={leaderProfile}
+            offerings={offerings}
+            distribution={fundDistribution}
+            loading={fundLoading}
+            onOpenNewOffering={() => {
+              setOfferingNotice(null);
+              setOfferingModalOpen(true);
+            }}
+            onDeleteOffering={handleDeleteOffering}
+            onSaveDistribution={handleSaveFundDistribution}
+          />
+        )}
+
+        {activeSection === 'profile' && (
+          <LeaderProfileView
+            leader={leaderProfile}
+            privateContact={privateContact}
+            emailFallback={firebaseUser.email || ''}
+            onUpdateProfile={handleUpdateLeaderProfile}
+            onSignOut={() => void signOut(auth)}
+          />
+        )}
+      </DashboardLayout>
+
+      <MemberModal
+        isOpen={memberModalOpen}
+        editingMember={editingMember}
+        defaultSponsorId={defaultSponsorId}
+        allMembers={members}
+        currentLeaderUid={leaderProfile.uid}
+        leaderDisplayName={leaderProfile.displayName}
+        isPastoralRole={isPastoralRole}
+        onClose={() => setMemberModalOpen(false)}
+        onSave={handleSaveMember}
+        onGenerateInvite={handleGenerateInvite}
+      />
+
+      <EvidenceModal
+        isOpen={evidenceModalOpen}
+        members={members}
+        currentLeaderUid={leaderProfile.uid}
+        isPastoralRole={isPastoralRole}
+        closedMonths={closedMonthsMap}
+        ownMemberRecord={ownMemberRecord}
+        onClose={() => setEvidenceModalOpen(false)}
+        onSave={handleSaveEvidence}
+      />
+
+      <OfferingModal
+        isOpen={offeringModalOpen}
+        members={members}
+        ownMemberRecord={ownMemberRecord}
+        leaderBranch={leaderProfile.branch}
+        onClose={() => setOfferingModalOpen(false)}
+        onSave={handleSaveOffering}
+      />
+    </>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <AppShell />
+    </ErrorBoundary>
+  );
+}

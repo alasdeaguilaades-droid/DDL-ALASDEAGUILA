@@ -1,0 +1,633 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core Primitives
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidInviteCode(code) {
+      return code is string && code.size() == 10 && code.matches('^DDL-[A-Z0-9]{6}$');
+    }
+
+    function isValidDateStr(d) {
+      return d is string && d.size() == 10 && d.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidWeekKey(w) {
+      return w is string && w.size() >= 8 && w.size() <= 10 && w.matches('^\\d{4}-W\\d{2}$');
+    }
+
+    function isValidMonthKey(m) {
+      return m is string && m.size() == 7 && m.matches('^\\d{4}-\\d{2}$');
+    }
+
+    function isPastoralRole() {
+      return exists(/databases/$(database)/documents/leaders/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/leaders/$(request.auth.uid)).data.leadershipLevel in ['Pastor', 'Pastor de Filial'];
+    }
+
+    function isValidUidList(listVal) {
+      return listVal is list && listVal.size() <= 15 && (listVal.size() == 0 || (listVal[0] is string && isValidId(listVal[0])));
+    }
+
+    function isValidLeadershipLevel(level) {
+      return level in [
+        'Oyente',
+        'Miembro',
+        'Discípulo',
+        'Líder de Línea',
+        'Líder Pastoral',
+        'Pastor de Filial',
+        'Pastor'
+      ];
+    }
+
+    function isValidMemberStatus(status) {
+      return status in ['Activo', 'En Seguimiento', 'Inactivo'];
+    }
+
+    function isValidEvidenceCategory(category) {
+      return category in [
+        'Reunión Social Semanal',
+        'Devocional Virtual',
+        'Resumen de Lectura',
+        'Audio Diario / Discipulado',
+        'Visita / Evangelismo'
+      ];
+    }
+
+    function isValidOfferingCategory(category) {
+      return category in [
+        'Ofrenda de Línea Discipular',
+        'Ofrenda de Reunión Social',
+        'Diezmo / Primicia',
+        'Aporte para Proyecto / Infraestructura',
+        'Ofrenda Misionera / Ayuda Social'
+      ];
+    }
+
+    // Validation Blueprints
+    function isValidLeaderProfile(data, leaderId) {
+      return data.keys().hasAll([
+        'uid', 'displayName', 'leadershipLevel', 'branch', 'ministryGoal', 'photoURL', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'uid', 'displayName', 'leadershipLevel', 'branch', 'ministryGoal', 'photoURL',
+        'sponsorLeaderUid', 'linkedMemberId', 'uplineUids', 'createdAt', 'updatedAt'
+      ]) &&
+      data.uid is string && data.uid == request.auth.uid && data.uid == leaderId &&
+      data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 100 &&
+      isValidLeadershipLevel(data.leadershipLevel) &&
+      data.branch is string && data.branch.size() >= 2 && data.branch.size() <= 100 &&
+      data.ministryGoal is string && data.ministryGoal.size() <= 240 &&
+      data.photoURL is string && data.photoURL.size() <= 500 &&
+      (!('sponsorLeaderUid' in data) || (data.sponsorLeaderUid is string && data.sponsorLeaderUid.size() <= 128)) &&
+      (!('linkedMemberId' in data) || (data.linkedMemberId is string && data.linkedMemberId.size() <= 128)) &&
+      (!('uplineUids' in data) || isValidUidList(data.uplineUids)) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidLeaderPrivateContact(data, leaderId) {
+      return data.keys().hasAll(['uid', 'email', 'phone', 'updatedAt']) &&
+      data.keys().hasOnly(['uid', 'email', 'phone', 'updatedAt']) &&
+      data.uid is string && data.uid == request.auth.uid && data.uid == leaderId &&
+      data.email is string && data.email.size() >= 3 && data.email.size() <= 150 &&
+      data.phone is string && data.phone.size() <= 40 &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidNetworkMember(data) {
+      return data.keys().hasAll([
+        'leaderUid', 'fullName', 'leadershipLevel', 'sponsorMemberId', 'lineName', 'status', 'phone', 'notes', 'joinedDate', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'leaderUid', 'fullName', 'leadershipLevel', 'sponsorMemberId', 'lineName', 'status', 'phone', 'notes', 'joinedDate',
+        'linkedUid', 'inviteCode', 'uplineUids', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.leaderUid) &&
+      data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100 &&
+      isValidLeadershipLevel(data.leadershipLevel) &&
+      isValidId(data.sponsorMemberId) &&
+      data.lineName is string && data.lineName.size() >= 2 && data.lineName.size() <= 80 &&
+      isValidMemberStatus(data.status) &&
+      data.phone is string && data.phone.size() <= 40 &&
+      data.notes is string && data.notes.size() <= 500 &&
+      isValidDateStr(data.joinedDate) &&
+      (!('linkedUid' in data) || (data.linkedUid is string && data.linkedUid.size() <= 128)) &&
+      (!('inviteCode' in data) || (data.inviteCode is string && data.inviteCode.size() <= 32)) &&
+      (!('uplineUids' in data) || isValidUidList(data.uplineUids)) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidWeeklyProgress(data) {
+      return data.keys().hasAll([
+        'leaderUid', 'memberId', 'weekKey', 'audioDiarioCount', 'devocionalesCount', 'resumenLecturaDone', 'resumenLecturaTema', 'reunionSocialDone', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'leaderUid', 'memberId', 'weekKey', 'audioDiarioCount', 'devocionalesCount', 'resumenLecturaDone', 'resumenLecturaTema', 'reunionSocialDone',
+        'memberUid', 'uplineUids', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.leaderUid) &&
+      isValidId(data.memberId) &&
+      isValidWeekKey(data.weekKey) &&
+      data.audioDiarioCount is int && data.audioDiarioCount >= 0 && data.audioDiarioCount <= 10 &&
+      data.devocionalesCount is int && data.devocionalesCount >= 0 && data.devocionalesCount <= 7 &&
+      data.resumenLecturaDone is bool &&
+      data.resumenLecturaTema is string && data.resumenLecturaTema.size() <= 160 &&
+      data.reunionSocialDone is bool &&
+      (!('memberUid' in data) || (data.memberUid is string && data.memberUid.size() <= 128)) &&
+      (!('uplineUids' in data) || isValidUidList(data.uplineUids)) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidWorkEvidence(data) {
+      return data.keys().hasAll([
+        'leaderUid', 'title', 'category', 'eventDate', 'memberId', 'lineName', 'description', 'imageDataUrl', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'leaderUid', 'title', 'category', 'eventDate', 'memberId', 'lineName', 'description', 'imageDataUrl',
+        'uplineUids', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.leaderUid) &&
+      data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
+      isValidEvidenceCategory(data.category) &&
+      isValidDateStr(data.eventDate) &&
+      isValidId(data.memberId) &&
+      data.lineName is string && data.lineName.size() <= 80 &&
+      data.description is string && data.description.size() <= 500 &&
+      data.imageDataUrl is string && data.imageDataUrl.size() >= 20 && data.imageDataUrl.size() <= 450000 &&
+      data.imageDataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,.*$') &&
+      (!('uplineUids' in data) || isValidUidList(data.uplineUids)) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidInvitation(data, code) {
+      return data.keys().hasAll([
+        'code', 'issuerUid', 'issuerName', 'issuerUplineUids', 'memberId', 'memberName',
+        'lineName', 'leadershipLevel', 'branch', 'claimedByUid', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'code', 'issuerUid', 'issuerName', 'issuerUplineUids', 'memberId', 'memberName',
+        'lineName', 'leadershipLevel', 'branch', 'claimedByUid', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidInviteCode(data.code) && data.code == code &&
+      isValidId(data.issuerUid) &&
+      data.issuerName is string && data.issuerName.size() >= 2 && data.issuerName.size() <= 100 &&
+      isValidUidList(data.issuerUplineUids) &&
+      isValidId(data.memberId) &&
+      data.memberName is string && data.memberName.size() >= 2 && data.memberName.size() <= 100 &&
+      data.lineName is string && data.lineName.size() >= 2 && data.lineName.size() <= 80 &&
+      isValidLeadershipLevel(data.leadershipLevel) &&
+      data.branch is string && data.branch.size() >= 2 && data.branch.size() <= 100 &&
+      data.claimedByUid is string && data.claimedByUid.size() <= 128 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidMonthClosure(data, closureId) {
+      return data.keys().hasAll([
+        'pastorUid', 'pastorName', 'pastorLevel', 'monthKey', 'closed', 'closedAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'pastorUid', 'pastorName', 'pastorLevel', 'monthKey', 'closed', 'closedAt', 'updatedAt'
+      ]) &&
+      isValidId(data.pastorUid) &&
+      data.pastorName is string && data.pastorName.size() >= 2 && data.pastorName.size() <= 100 &&
+      data.pastorLevel in ['Pastor', 'Pastor de Filial'] &&
+      isValidMonthKey(data.monthKey) &&
+      closureId == (data.pastorUid + '_' + data.monthKey) &&
+      data.closed is bool &&
+      data.closedAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidOffering(data) {
+      return data.keys().hasAll([
+        'leaderUid', 'leaderName', 'leaderLevel', 'lineName', 'branch', 'amount', 'category',
+        'offeringDate', 'monthKey', 'notes', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'leaderUid', 'leaderName', 'leaderLevel', 'lineName', 'branch', 'amount', 'category',
+        'offeringDate', 'monthKey', 'notes', 'uplineUids', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.leaderUid) &&
+      data.leaderName is string && data.leaderName.size() >= 2 && data.leaderName.size() <= 100 &&
+      isValidLeadershipLevel(data.leaderLevel) &&
+      data.lineName is string && data.lineName.size() >= 2 && data.lineName.size() <= 80 &&
+      data.branch is string && data.branch.size() >= 2 && data.branch.size() <= 100 &&
+      data.amount is number && data.amount > 0 && data.amount <= 10000000 &&
+      isValidOfferingCategory(data.category) &&
+      isValidDateStr(data.offeringDate) &&
+      isValidMonthKey(data.monthKey) &&
+      data.notes is string && data.notes.size() <= 300 &&
+      (!('uplineUids' in data) || isValidUidList(data.uplineUids)) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidFundSettings(data, pastorUid) {
+      return data.keys().hasAll([
+        'pastorUid', 'ahorroGeneral', 'ayudaSocial', 'proyectosInfraestructura',
+        'lideresPastorales', 'pastorYFilial', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'pastorUid', 'ahorroGeneral', 'ayudaSocial', 'proyectosInfraestructura',
+        'lideresPastorales', 'pastorYFilial', 'updatedAt'
+      ]) &&
+      isValidId(data.pastorUid) && data.pastorUid == pastorUid && data.pastorUid == request.auth.uid &&
+      data.ahorroGeneral is number && data.ahorroGeneral >= 0 && data.ahorroGeneral <= 100 &&
+      data.ayudaSocial is number && data.ayudaSocial >= 0 && data.ayudaSocial <= 100 &&
+      data.proyectosInfraestructura is number && data.proyectosInfraestructura >= 0 && data.proyectosInfraestructura <= 100 &&
+      data.lideresPastorales is number && data.lideresPastorales >= 0 && data.lideresPastorales <= 100 &&
+      data.pastorYFilial is number && data.pastorYFilial > 0 && data.pastorYFilial <= 100 &&
+      (data.ahorroGeneral + data.ayudaSocial + data.proyectosInfraestructura + data.lideresPastorales + data.pastorYFilial) == 100 &&
+      data.pastorYFilial > data.ahorroGeneral &&
+      data.pastorYFilial > data.ayudaSocial &&
+      data.pastorYFilial > data.proyectosInfraestructura &&
+      data.pastorYFilial > data.lideresPastorales &&
+      data.updatedAt is timestamp;
+    }
+
+    // 1. Leader Operational Profiles
+    match /leaders/{leaderId} {
+      allow get: if isVerifiedUser() && isValidId(leaderId) && request.auth.uid == leaderId;
+      allow list: if isVerifiedUser() && existing().uid == request.auth.uid;
+      allow create: if isVerifiedUser() &&
+        isValidId(leaderId) &&
+        request.auth.uid == leaderId &&
+        isValidLeaderProfile(incoming(), leaderId) &&
+        incoming().leadershipLevel == 'Oyente' &&
+        'sponsorLeaderUid' in incoming() && incoming().sponsorLeaderUid != '' &&
+        'linkedMemberId' in incoming() && incoming().linkedMemberId != '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/members/$(incoming().linkedMemberId)) &&
+        getAfter(/databases/$(database)/documents/members/$(incoming().linkedMemberId)).data.linkedUid == request.auth.uid;
+      allow update: if isVerifiedUser() &&
+        isValidId(leaderId) &&
+        request.auth.uid == leaderId &&
+        isValidLeaderProfile(incoming(), leaderId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().leadershipLevel == existing().leadershipLevel ||
+          !(incoming().leadershipLevel in ['Pastor', 'Pastor de Filial'])
+        ) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'leadershipLevel', 'branch', 'ministryGoal', 'photoURL', 'updatedAt'
+        ]);
+      allow delete: if false;
+
+      // 2. Leader Private PII Subcollection
+      match /private/{docId} {
+        allow get: if isVerifiedUser() && isValidId(leaderId) && isValidId(docId) && request.auth.uid == leaderId && docId == 'contact';
+        allow list: if false;
+        allow create: if isVerifiedUser() &&
+          isValidId(leaderId) &&
+          isValidId(docId) &&
+          request.auth.uid == leaderId &&
+          docId == 'contact' &&
+          exists(/databases/$(database)/documents/leaders/$(leaderId)) &&
+          isValidLeaderPrivateContact(incoming(), leaderId) &&
+          incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser() &&
+          isValidId(leaderId) &&
+          isValidId(docId) &&
+          request.auth.uid == leaderId &&
+          docId == 'contact' &&
+          isValidLeaderPrivateContact(incoming(), leaderId) &&
+          incoming().uid == existing().uid &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'phone', 'updatedAt']);
+        allow delete: if false;
+      }
+    }
+
+    // 3. Network Members (Líneas Discipulares)
+    match /members/{memberId} {
+      allow get: if isVerifiedUser() && isValidId(memberId) && (
+        resource == null ||
+        existing().leaderUid == request.auth.uid ||
+        ('linkedUid' in existing() && existing().linkedUid == request.auth.uid) ||
+        ('uplineUids' in existing() && request.auth.uid in existing().uplineUids)
+      );
+      allow list: if isVerifiedUser() && (
+        existing().leaderUid == request.auth.uid ||
+        ('linkedUid' in existing() && existing().linkedUid == request.auth.uid) ||
+        ('uplineUids' in existing() && request.auth.uid in existing().uplineUids)
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(memberId) &&
+        isValidNetworkMember(incoming()) &&
+        incoming().leaderUid == request.auth.uid &&
+        incoming().leadershipLevel == 'Oyente' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().sponsorMemberId == 'ROOT' ||
+          (
+            exists(/databases/$(database)/documents/members/$(incoming().sponsorMemberId)) &&
+            get(/databases/$(database)/documents/members/$(incoming().sponsorMemberId)).data.leaderUid == request.auth.uid
+          )
+        );
+      allow update: if isVerifiedUser() &&
+        isValidId(memberId) &&
+        isValidNetworkMember(incoming()) &&
+        incoming().leaderUid == existing().leaderUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          // Action 1: Direct Leader Owner updates member profile or assigns inviteCode
+          (
+            existing().leaderUid == request.auth.uid &&
+            (
+              incoming().leadershipLevel == existing().leadershipLevel ||
+              isPastoralRole()
+            ) &&
+            (
+              incoming().sponsorMemberId == existing().sponsorMemberId ||
+              incoming().sponsorMemberId == 'ROOT' ||
+              (
+                incoming().sponsorMemberId != memberId &&
+                exists(/databases/$(database)/documents/members/$(incoming().sponsorMemberId)) &&
+                get(/databases/$(database)/documents/members/$(incoming().sponsorMemberId)).data.leaderUid == request.auth.uid
+              )
+            ) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'leadershipLevel', 'sponsorMemberId', 'lineName', 'status', 'phone', 'notes', 'joinedDate', 'inviteCode', 'updatedAt'
+            ])
+          ) ||
+          // Action 2: Invited User atomically claims their member record using valid invitation code as Oyente
+          (
+            (!('linkedUid' in existing()) || existing().linkedUid == '') &&
+            incoming().linkedUid == request.auth.uid &&
+            incoming().leadershipLevel == 'Oyente' &&
+            ('inviteCode' in existing()) && existing().inviteCode != '' &&
+            exists(/databases/$(database)/documents/invitations/$(existing().inviteCode)) &&
+            get(/databases/$(database)/documents/invitations/$(existing().inviteCode)).data.memberId == memberId &&
+            getAfter(/databases/$(database)/documents/invitations/$(existing().inviteCode)).data.claimedByUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['linkedUid', 'leadershipLevel', 'updatedAt'])
+          ) ||
+          // Action 3: Pastor General and Pastor de Filial have special permission to modify leadershipLevel across their network
+          (
+            exists(/databases/$(database)/documents/leaders/$(request.auth.uid)) &&
+            get(/databases/$(database)/documents/leaders/$(request.auth.uid)).data.leadershipLevel in ['Pastor', 'Pastor de Filial'] &&
+            (
+              existing().leaderUid == request.auth.uid ||
+              ('uplineUids' in existing() && request.auth.uid in existing().uplineUids)
+            ) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['leadershipLevel', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(memberId) && existing().leaderUid == request.auth.uid;
+    }
+
+    // 4. Weekly Educational Progress Logs
+    match /weeklyProgress/{progressId} {
+      allow get: if isVerifiedUser() && isValidId(progressId) && (
+        resource == null ||
+        existing().leaderUid == request.auth.uid ||
+        ('memberUid' in existing() && existing().memberUid == request.auth.uid) ||
+        ('uplineUids' in existing() && request.auth.uid in existing().uplineUids) ||
+        (
+          exists(/databases/$(database)/documents/members/$(existing().memberId)) &&
+          get(/databases/$(database)/documents/members/$(existing().memberId)).data.linkedUid == request.auth.uid
+        )
+      );
+      allow list: if isVerifiedUser() && (
+        existing().leaderUid == request.auth.uid ||
+        ('memberUid' in existing() && existing().memberUid == request.auth.uid) ||
+        ('uplineUids' in existing() && request.auth.uid in existing().uplineUids)
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(progressId) &&
+        isValidWeeklyProgress(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/members/$(incoming().memberId)) &&
+        (
+          (
+            incoming().leaderUid == request.auth.uid &&
+            get(/databases/$(database)/documents/members/$(incoming().memberId)).data.leaderUid == request.auth.uid
+          ) ||
+          (
+            get(/databases/$(database)/documents/members/$(incoming().memberId)).data.linkedUid == request.auth.uid &&
+            incoming().leaderUid == get(/databases/$(database)/documents/members/$(incoming().memberId)).data.leaderUid
+          ) ||
+          (
+            isPastoralRole() &&
+            'uplineUids' in get(/databases/$(database)/documents/members/$(incoming().memberId)).data &&
+            request.auth.uid in get(/databases/$(database)/documents/members/$(incoming().memberId)).data.uplineUids &&
+            incoming().leaderUid == get(/databases/$(database)/documents/members/$(incoming().memberId)).data.leaderUid
+          )
+        );
+      allow update: if isVerifiedUser() &&
+        isValidId(progressId) &&
+        isValidWeeklyProgress(incoming()) &&
+        incoming().leaderUid == existing().leaderUid &&
+        incoming().memberId == existing().memberId &&
+        incoming().weekKey == existing().weekKey &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          existing().leaderUid == request.auth.uid ||
+          (
+            exists(/databases/$(database)/documents/members/$(existing().memberId)) &&
+            get(/databases/$(database)/documents/members/$(existing().memberId)).data.linkedUid == request.auth.uid
+          ) ||
+          (
+            isPastoralRole() &&
+            exists(/databases/$(database)/documents/members/$(existing().memberId)) &&
+            'uplineUids' in get(/databases/$(database)/documents/members/$(existing().memberId)).data &&
+            request.auth.uid in get(/databases/$(database)/documents/members/$(existing().memberId)).data.uplineUids
+          )
+        ) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'audioDiarioCount', 'devocionalesCount', 'resumenLecturaDone', 'resumenLecturaTema', 'reunionSocialDone', 'memberUid', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser() && isValidId(progressId) && existing().leaderUid == request.auth.uid;
+    }
+
+    // 5. Work Evidence Photos
+    match /evidences/{evidenceId} {
+      allow get: if isVerifiedUser() && isValidId(evidenceId) && (
+        resource == null ||
+        existing().leaderUid == request.auth.uid ||
+        ('uplineUids' in existing() && request.auth.uid in existing().uplineUids)
+      );
+      allow list: if isVerifiedUser() && (
+        existing().leaderUid == request.auth.uid ||
+        ('uplineUids' in existing() && request.auth.uid in existing().uplineUids)
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(evidenceId) &&
+        isValidWorkEvidence(incoming()) &&
+        incoming().leaderUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().memberId == 'GENERAL' ||
+          (
+            exists(/databases/$(database)/documents/members/$(incoming().memberId)) &&
+            (
+              get(/databases/$(database)/documents/members/$(incoming().memberId)).data.leaderUid == request.auth.uid ||
+              (
+                isPastoralRole() &&
+                'uplineUids' in get(/databases/$(database)/documents/members/$(incoming().memberId)).data &&
+                request.auth.uid in get(/databases/$(database)/documents/members/$(incoming().memberId)).data.uplineUids
+              )
+            )
+          )
+        );
+      allow update: if isVerifiedUser() &&
+        isValidId(evidenceId) &&
+        isValidWorkEvidence(incoming()) &&
+        existing().leaderUid == request.auth.uid &&
+        incoming().leaderUid == existing().leaderUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().memberId == existing().memberId ||
+          incoming().memberId == 'GENERAL' ||
+          (
+            exists(/databases/$(database)/documents/members/$(incoming().memberId)) &&
+            (
+              get(/databases/$(database)/documents/members/$(incoming().memberId)).data.leaderUid == request.auth.uid ||
+              (
+                isPastoralRole() &&
+                'uplineUids' in get(/databases/$(database)/documents/members/$(incoming().memberId)).data &&
+                request.auth.uid in get(/databases/$(database)/documents/members/$(incoming().memberId)).data.uplineUids
+              )
+            )
+          )
+        ) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'category', 'eventDate', 'memberId', 'lineName', 'description', 'imageDataUrl', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser() && isValidId(evidenceId) && existing().leaderUid == request.auth.uid;
+    }
+
+    // 6. Invitation Codes for Non-Duplicating Member Linking
+    match /invitations/{code} {
+      allow get: if isVerifiedUser() && isValidInviteCode(code);
+      allow list: if isVerifiedUser() && existing().issuerUid == request.auth.uid;
+      allow create: if isVerifiedUser() &&
+        isValidInviteCode(code) &&
+        isValidInvitation(incoming(), code) &&
+        incoming().issuerUid == request.auth.uid &&
+        incoming().claimedByUid == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/members/$(incoming().memberId)) &&
+        get(/databases/$(database)/documents/members/$(incoming().memberId)).data.leaderUid == request.auth.uid;
+      allow update: if isVerifiedUser() &&
+        isValidInviteCode(code) &&
+        isValidInvitation(incoming(), code) &&
+        existing().claimedByUid == '' &&
+        incoming().claimedByUid == request.auth.uid &&
+        incoming().issuerUid == existing().issuerUid &&
+        incoming().memberId == existing().memberId &&
+        incoming().code == existing().code &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['claimedByUid', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidInviteCode(code) && existing().issuerUid == request.auth.uid;
+    }
+
+    // 7. Month Closures controlled by Pastor General / Pastor de Filial
+    match /monthClosures/{closureId} {
+      allow get: if isVerifiedUser() && isValidId(closureId) && (
+        resource == null ||
+        existing().pastorUid == request.auth.uid ||
+        (
+          exists(/databases/$(database)/documents/leaders/$(request.auth.uid)) &&
+          'uplineUids' in get(/databases/$(database)/documents/leaders/$(request.auth.uid)).data &&
+          existing().pastorUid in get(/databases/$(database)/documents/leaders/$(request.auth.uid)).data.uplineUids
+        )
+      );
+      allow list: if isVerifiedUser() && existing().pastorUid == request.auth.uid;
+      allow create: if isVerifiedUser() &&
+        isValidId(closureId) &&
+        isPastoralRole() &&
+        isValidMonthClosure(incoming(), closureId) &&
+        incoming().pastorUid == request.auth.uid &&
+        incoming().closedAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(closureId) &&
+        isPastoralRole() &&
+        isValidMonthClosure(incoming(), closureId) &&
+        existing().pastorUid == request.auth.uid &&
+        incoming().pastorUid == existing().pastorUid &&
+        incoming().monthKey == existing().monthKey &&
+        incoming().closedAt == existing().closedAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['closed', 'pastorName', 'pastorLevel', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // 8. Offerings promoted by Discipleship Lines (Fondo General DDL)
+    match /offerings/{offeringId} {
+      allow get: if isVerifiedUser() && isValidId(offeringId) && (
+        resource == null ||
+        existing().leaderUid == request.auth.uid ||
+        (isPastoralRole() && 'uplineUids' in existing() && request.auth.uid in existing().uplineUids)
+      );
+      allow list: if isVerifiedUser() && (
+        existing().leaderUid == request.auth.uid ||
+        ('uplineUids' in existing() && request.auth.uid in existing().uplineUids)
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(offeringId) &&
+        isValidOffering(incoming()) &&
+        incoming().leaderUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(offeringId) && (
+        existing().leaderUid == request.auth.uid ||
+        (isPastoralRole() && 'uplineUids' in existing() && request.auth.uid in existing().uplineUids)
+      );
+    }
+
+    // 9. Fund Distribution Percentages (Pastor General / Pastor de Filial only)
+    match /fundSettings/{pastorUid} {
+      allow get: if isVerifiedUser() && isValidId(pastorUid) && request.auth.uid == pastorUid && isPastoralRole();
+      allow list: if false;
+      allow create: if isVerifiedUser() &&
+        isValidId(pastorUid) &&
+        isPastoralRole() &&
+        isValidFundSettings(incoming(), pastorUid) &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(pastorUid) &&
+        isPastoralRole() &&
+        isValidFundSettings(incoming(), pastorUid) &&
+        existing().pastorUid == request.auth.uid &&
+        incoming().pastorUid == existing().pastorUid &&
+        incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+  }
+}

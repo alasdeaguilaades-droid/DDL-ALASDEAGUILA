@@ -1,0 +1,573 @@
+import { Timestamp } from 'firebase/firestore';
+
+export const LEADERSHIP_LEVELS = [
+  'Oyente',
+  'Miembro',
+  'Discípulo',
+  'Líder de Línea',
+  'Líder Pastoral',
+  'Pastor de Filial',
+  'Pastor',
+] as const;
+
+export type LeadershipLevel = (typeof LEADERSHIP_LEVELS)[number];
+
+export const MEMBER_STATUSES = ['Activo', 'En Seguimiento', 'Inactivo'] as const;
+export type MemberStatus = (typeof MEMBER_STATUSES)[number];
+
+export const EVIDENCE_CATEGORIES = [
+  'Reunión Social Semanal',
+  'Devocional Virtual',
+  'Resumen de Lectura',
+  'Audio Diario / Discipulado',
+  'Visita / Evangelismo',
+] as const;
+export type EvidenceCategory = (typeof EVIDENCE_CATEGORIES)[number];
+
+export const OFFERING_CATEGORIES = [
+  'Ofrenda de Línea Discipular',
+  'Ofrenda de Reunión Social',
+  'Diezmo / Primicia',
+  'Aporte para Proyecto / Infraestructura',
+  'Ofrenda Misionera / Ayuda Social',
+] as const;
+export type OfferingCategory = (typeof OFFERING_CATEGORIES)[number];
+
+// Blueprint-synchronized validation constants
+export const VALIDATION_LIMITS = {
+  ID_REGEX: /^[a-zA-Z0-9_-]+$/,
+  INVITE_CODE_REGEX: /^DDL-[A-Z0-9]{6}$/,
+  DATE_REGEX: /^\d{4}-\d{2}-\d{2}$/,
+  WEEK_REGEX: /^\d{4}-W\d{2}$/,
+  DISPLAY_NAME_MIN: 2,
+  DISPLAY_NAME_MAX: 100,
+  BRANCH_MIN: 2,
+  BRANCH_MAX: 100,
+  MINISTRY_GOAL_MAX: 240,
+  PHOTO_URL_MAX: 500,
+  EMAIL_MAX: 150,
+  PHONE_MAX: 40,
+  LINE_NAME_MIN: 2,
+  LINE_NAME_MAX: 80,
+  NOTES_MAX: 500,
+  OFFERING_NOTES_MAX: 300,
+  OFFERING_AMOUNT_MAX: 10000000,
+  TOPIC_MAX: 160,
+  EVIDENCE_TITLE_MIN: 2,
+  EVIDENCE_TITLE_MAX: 120,
+  EVIDENCE_DESC_MAX: 500,
+  IMAGE_DATA_URL_MAX: 450000,
+} as const;
+
+export interface LeaderProfile {
+  uid: string;
+  displayName: string;
+  leadershipLevel: LeadershipLevel;
+  branch: string;
+  ministryGoal: string;
+  photoURL: string;
+  sponsorLeaderUid?: string;
+  linkedMemberId?: string;
+  uplineUids?: string[];
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface LeaderPrivateContact {
+  uid: string;
+  email: string;
+  phone: string;
+  updatedAt: Timestamp;
+}
+
+export interface NetworkMember {
+  id: string;
+  leaderUid: string;
+  fullName: string;
+  leadershipLevel: LeadershipLevel;
+  sponsorMemberId: string; // 'ROOT' if directly sponsored by the signed-in leader
+  lineName: string;
+  status: MemberStatus;
+  phone: string;
+  notes: string;
+  joinedDate: string; // YYYY-MM-DD
+  linkedUid?: string;
+  inviteCode?: string;
+  uplineUids?: string[];
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface WeeklyProgress {
+  id: string; // `${memberId}_${weekKey}`
+  leaderUid: string;
+  memberId: string;
+  weekKey: string; // e.g., '2026-W47'
+  audioDiarioCount: number; // 0..10
+  devocionalesCount: number; // 0..3 (3 por semana = 12 mensuales)
+  resumenLecturaDone: boolean;
+  resumenLecturaTema: string;
+  reunionSocialDone: boolean;
+  memberUid?: string;
+  uplineUids?: string[];
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface WorkEvidence {
+  id: string;
+  leaderUid: string;
+  title: string;
+  category: EvidenceCategory;
+  eventDate: string; // YYYY-MM-DD
+  memberId: string; // 'GENERAL' or specific memberId
+  lineName: string;
+  description: string;
+  imageDataUrl: string;
+  uplineUids?: string[];
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface Invitation {
+  code: string;
+  issuerUid: string;
+  issuerName: string;
+  issuerUplineUids: string[];
+  memberId: string;
+  memberName: string;
+  lineName: string;
+  leadershipLevel: LeadershipLevel;
+  branch: string;
+  claimedByUid: string;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface MonthClosure {
+  id: string;
+  pastorUid: string;
+  pastorName: string;
+  pastorLevel: 'Pastor de Filial' | 'Pastor';
+  monthKey: string; // YYYY-MM
+  closed: boolean;
+  closedAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface OfferingRecord {
+  id: string;
+  leaderUid: string;
+  leaderName: string;
+  leaderLevel: LeadershipLevel;
+  lineName: string;
+  branch: string;
+  amount: number;
+  category: OfferingCategory;
+  offeringDate: string; // YYYY-MM-DD
+  monthKey: string; // YYYY-MM
+  notes: string;
+  uplineUids?: string[];
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface FundDistributionPercentages {
+  ahorroGeneral: number;
+  ayudaSocial: number;
+  proyectosInfraestructura: number;
+  lideresPastorales: number;
+  pastorYFilial: number;
+}
+
+export interface FundDistributionSettings extends FundDistributionPercentages {
+  pastorUid: string;
+  updatedAt?: Timestamp;
+}
+
+export const DEFAULT_FUND_DISTRIBUTION: FundDistributionPercentages = {
+  pastorYFilial: 35,
+  lideresPastorales: 20,
+  proyectosInfraestructura: 20,
+  ahorroGeneral: 15,
+  ayudaSocial: 10,
+};
+
+export interface SponsorshipNode {
+  member: NetworkMember;
+  depth: number;
+  children: SponsorshipNode[];
+  totalDownline: number;
+  completionPct: number;
+}
+
+export type AppSection =
+  | 'overview'
+  | 'tree'
+  | 'education'
+  | 'members'
+  | 'evidences'
+  | 'fund'
+  | 'profile';
+
+/**
+ * Computes ISO week string (YYYY-Www) for a given Date.
+ */
+export function getIsoWeekKey(date: Date = new Date()): string {
+  const temp = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
+  const dayNum = temp.getUTCDay() || 7;
+  temp.setUTCDate(temp.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(temp.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil(((temp.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+  return `${temp.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+}
+
+export function getRecentWeekKeys(count: number = 6): string[] {
+  const weeks: string[] = [];
+  const now = new Date();
+  for (let i = 0; i < count; i++) {
+    const d = new Date(now);
+    d.setDate(now.getDate() - i * 7);
+    const key = getIsoWeekKey(d);
+    if (!weeks.includes(key)) {
+      weeks.push(key);
+    }
+  }
+  return weeks;
+}
+
+export function formatWeekLabel(weekKey: string): string {
+  const parts = weekKey.split('-W');
+  if (parts.length !== 2) return weekKey;
+  return `Semana ${parts[1]} · ${parts[0]}`;
+}
+
+export function getTodayDateStr(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/**
+ * Computes weighted Educational Model compliance (0-100) for a WeeklyProgress record.
+ * Each of the 4 pillars contributes 25%:
+ * - Audio Diario: (audioDiarioCount / 7) * 25
+ * - Devocionales Virtuales: (devocionalesCount / 3) * 25 (3 por semana)
+ * - Resumen de Lectura Semanal: resumenLecturaDone ? 25 : 0
+ * - Reunión Social Semanal: reunionSocialDone ? 25 : 0
+ */
+export function calculateProgressPct(progress?: WeeklyProgress | null): number {
+  if (!progress) return 0;
+  const audioScore = Math.min(progress.audioDiarioCount, 7) / 7;
+  const devScore = Math.min(progress.devocionalesCount, 3) / 3;
+  const readingScore = progress.resumenLecturaDone ? 1 : 0;
+  const socialScore = progress.reunionSocialDone ? 1 : 0;
+  return Math.round(((audioScore + devScore + readingScore + socialScore) / 4) * 100);
+}
+
+export function getComplianceStatus(pct: number): {
+  label: string;
+  textClass: string;
+  barClass: string;
+} {
+  if (pct >= 80) {
+    return {
+      label: 'En Meta',
+      textClass: 'text-emerald-700',
+      barClass: 'bg-emerald-600',
+    };
+  }
+  if (pct >= 50) {
+    return {
+      label: 'En Progreso',
+      textClass: 'text-amber-700',
+      barClass: 'bg-amber-600',
+    };
+  }
+  return {
+    label: 'Requiere Atención',
+    textClass: 'text-red-700',
+    barClass: 'bg-red-600',
+  };
+}
+
+// Niveles pastorales exentos de calificación mensual por puntos
+export const EXEMPT_LEADERSHIP_LEVELS: readonly LeadershipLevel[] = [
+  'Pastor de Filial',
+  'Pastor',
+];
+
+export function isExemptLeadershipLevel(level: LeadershipLevel): boolean {
+  return level === 'Pastor de Filial' || level === 'Pastor';
+}
+
+export function formatLeadershipLevelLabel(level: LeadershipLevel): string {
+  return level === 'Pastor' ? 'Pastor General' : level;
+}
+
+export const WEEKLY_TARGETS = {
+  AUDIOS: 7,
+  DEVOCIONALES: 3,
+  RESUMENES: 1,
+  REUNIONES_SOCIALES: 1,
+} as const;
+
+export const MONTHLY_TARGETS = {
+  AUDIOS: 30,
+  DEVOCIONALES: 12,
+  RESUMENES: 4,
+  REUNIONES_SOCIALES: 4,
+  EVIDENCIAS: 16,
+  MAX_POINTS: 100,
+} as const;
+
+export interface QualificationTier {
+  level: LeadershipLevel;
+  minPoints: number;
+  maxPoints: number;
+  pctRange: string;
+  summary: string;
+}
+
+// Escalafón mensual de calificación (90% modelo educativo + 10% evidencias fotográficas = 100 pts)
+export const QUALIFICATION_TIERS: QualificationTier[] = [
+  {
+    level: 'Oyente',
+    minPoints: 0,
+    maxPoints: 29,
+    pctRange: '0% – 29%',
+    summary: 'Etapa inicial de acercamiento e inicio de hábitos.',
+  },
+  {
+    level: 'Miembro',
+    minPoints: 30,
+    maxPoints: 54,
+    pctRange: '30% – 54%',
+    summary: 'Participación inicial en audios y devocionales virtuales.',
+  },
+  {
+    level: 'Discípulo',
+    minPoints: 55,
+    maxPoints: 74,
+    pctRange: '55% – 74%',
+    summary: 'Constancia en los pilares educativos del mes y registro inicial de fotos.',
+  },
+  {
+    level: 'Líder de Línea',
+    minPoints: 75,
+    maxPoints: 89,
+    pctRange: '75% – 89%',
+    summary: 'Alto cumplimiento hacia 30 audios, 12 devocionales, 4 resúmenes, 4 sociales y 16 fotos.',
+  },
+  {
+    level: 'Líder Pastoral',
+    minPoints: 90,
+    maxPoints: 100,
+    pctRange: '90% – 100%',
+    summary: 'Excelencia mensual completa (90% pilares + 10% con 16 evidencias fotográficas).',
+  },
+];
+
+export function calculateMonthlyQualificationPoints(counts: {
+  audios: number;
+  devocionales: number;
+  resumenes: number;
+  sociales: number;
+  evidencias: number;
+}): {
+  totalPoints: number;
+  audioPts: number;
+  devPts: number;
+  readingPts: number;
+  socialPts: number;
+  evidencePts: number;
+} {
+  const audioRaw = Math.min(1, Math.max(0, counts.audios) / MONTHLY_TARGETS.AUDIOS) * 22.5;
+  const devRaw = Math.min(1, Math.max(0, counts.devocionales) / MONTHLY_TARGETS.DEVOCIONALES) * 22.5;
+  const readingRaw = Math.min(1, Math.max(0, counts.resumenes) / MONTHLY_TARGETS.RESUMENES) * 22.5;
+  const socialRaw =
+    Math.min(1, Math.max(0, counts.sociales) / MONTHLY_TARGETS.REUNIONES_SOCIALES) * 22.5;
+  const evidenceRaw =
+    Math.min(1, Math.max(0, counts.evidencias) / MONTHLY_TARGETS.EVIDENCIAS) * 10;
+
+  return {
+    totalPoints: Math.round(audioRaw + devRaw + readingRaw + socialRaw + evidenceRaw),
+    audioPts: Math.round(audioRaw * 10) / 10,
+    devPts: Math.round(devRaw * 10) / 10,
+    readingPts: Math.round(readingRaw * 10) / 10,
+    socialPts: Math.round(socialRaw * 10) / 10,
+    evidencePts: Math.round(evidenceRaw * 10) / 10,
+  };
+}
+
+export function getQualifiedLevelFromMonthlyPoints(monthlyPoints: number): LeadershipLevel {
+  if (monthlyPoints >= 90) return 'Líder Pastoral';
+  if (monthlyPoints >= 75) return 'Líder de Línea';
+  if (monthlyPoints >= 55) return 'Discípulo';
+  if (monthlyPoints >= 30) return 'Miembro';
+  return 'Oyente';
+}
+
+export function getNextTierTarget(monthlyPoints: number): {
+  nextLevel: LeadershipLevel | null;
+  pointsRemaining: number;
+  targetPoints: number;
+} {
+  if (monthlyPoints >= 90) {
+    return { nextLevel: null, pointsRemaining: 0, targetPoints: 100 };
+  }
+  if (monthlyPoints >= 75) {
+    return {
+      nextLevel: 'Líder Pastoral',
+      pointsRemaining: 90 - monthlyPoints,
+      targetPoints: 90,
+    };
+  }
+  if (monthlyPoints >= 55) {
+    return {
+      nextLevel: 'Líder de Línea',
+      pointsRemaining: 75 - monthlyPoints,
+      targetPoints: 75,
+    };
+  }
+  if (monthlyPoints >= 30) {
+    return {
+      nextLevel: 'Discípulo',
+      pointsRemaining: 55 - monthlyPoints,
+      targetPoints: 55,
+    };
+  }
+  return {
+    nextLevel: 'Miembro',
+    pointsRemaining: 30 - monthlyPoints,
+    targetPoints: 30,
+  };
+}
+
+/**
+ * Converts an ISO week string (YYYY-Www) into its representative YYYY-MM month key (using Thursday of that ISO week).
+ */
+export function getMonthKeyFromWeekKey(weekKey: string): string {
+  const match = weekKey.match(/^(\d{4})-W(\d{2})$/);
+  if (!match) return getCurrentMonthKey();
+  const year = Number(match[1]);
+  const week = Number(match[2]);
+  const jan4 = new Date(Date.UTC(year, 0, 4));
+  const jan4Day = jan4.getUTCDay() || 7;
+  const thursday = new Date(jan4);
+  thursday.setUTCDate(jan4.getUTCDate() - jan4Day + 4 + (week - 1) * 7);
+  const y = thursday.getUTCFullYear();
+  const m = String(thursday.getUTCMonth() + 1).padStart(2, '0');
+  return `${y}-${m}`;
+}
+
+export function getCurrentMonthKey(date: Date = new Date()): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+}
+
+export function getRecentMonthKeys(count: number = 4): string[] {
+  const months: string[] = [];
+  const now = new Date();
+  for (let i = 0; i < count; i++) {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    const key = getCurrentMonthKey(d);
+    if (!months.includes(key)) months.push(key);
+  }
+  return months;
+}
+
+const SPANISH_MONTHS = [
+  'Enero',
+  'Febrero',
+  'Marzo',
+  'Abril',
+  'Mayo',
+  'Junio',
+  'Julio',
+  'Agosto',
+  'Septiembre',
+  'Octubre',
+  'Noviembre',
+  'Diciembre',
+];
+
+export function formatMonthLabel(monthKey: string): string {
+  const parts = monthKey.split('-');
+  if (parts.length !== 2) return monthKey;
+  const year = parts[0];
+  const monthIdx = Number(parts[1]) - 1;
+  const name = SPANISH_MONTHS[monthIdx] || parts[1];
+  return `${name} ${year}`;
+}
+
+const CURRENCY_FORMATTER = new Intl.NumberFormat('es-MX', {
+  style: 'currency',
+  currency: 'USD',
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
+export function formatCurrency(amount: number): string {
+  const safe = Number.isFinite(amount) ? amount : 0;
+  return CURRENCY_FORMATTER.format(safe);
+}
+
+export interface LeaderOfferingTier {
+  level: LeadershipLevel;
+  defaultPct: number;
+  description: string;
+}
+
+export const LEADER_OFFERING_TIERS: LeaderOfferingTier[] = [
+  {
+    level: 'Oyente',
+    defaultPct: 0,
+    description: 'Etapa inicial de aprendizaje; sus aportes fortalecen el Fondo General DDL.',
+  },
+  {
+    level: 'Miembro',
+    defaultPct: 5,
+    description: 'Participación inicial por cumplimiento en audios y devocionales.',
+  },
+  {
+    level: 'Discípulo',
+    defaultPct: 10,
+    description: 'Reconocimiento por constancia en los pilares del modelo educativo.',
+  },
+  {
+    level: 'Líder de Línea',
+    defaultPct: 15,
+    description: 'Asignación por conducción activa de línea discipular.',
+  },
+  {
+    level: 'Líder Pastoral',
+    defaultPct: 20,
+    description: 'Respaldo de liderazgo pastoral por excelencia mensual.',
+  },
+  {
+    level: 'Pastor de Filial',
+    defaultPct: DEFAULT_FUND_DISTRIBUTION.pastorYFilial,
+    description: 'Porcentaje superior correspondiente a Pastor de Filial.',
+  },
+  {
+    level: 'Pastor',
+    defaultPct: DEFAULT_FUND_DISTRIBUTION.pastorYFilial,
+    description: 'Porcentaje superior correspondiente a Pastor General.',
+  },
+];
+
+export function getLeaderOfferingPercentage(
+  level: LeadershipLevel,
+  pastorPctOverride?: number
+): number {
+  if (level === 'Pastor' || level === 'Pastor de Filial') {
+    return typeof pastorPctOverride === 'number' && Number.isFinite(pastorPctOverride)
+      ? pastorPctOverride
+      : DEFAULT_FUND_DISTRIBUTION.pastorYFilial;
+  }
+  const found = LEADER_OFFERING_TIERS.find((t) => t.level === level);
+  return found ? found.defaultPct : 0;
+}
+
