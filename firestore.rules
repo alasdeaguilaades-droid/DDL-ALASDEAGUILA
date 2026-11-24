@@ -268,6 +268,28 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
+    function isValidLeaderPayout(data, payoutId) {
+      return data.keys().hasAll([
+        'pastorUid', 'memberId', 'memberUid', 'monthKey', 'leadershipLevel',
+        'levelPct', 'shareOfLevelPct', 'effectiveFundPct', 'amount', 'leadersInLevelCount', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'pastorUid', 'memberId', 'memberUid', 'monthKey', 'leadershipLevel',
+        'levelPct', 'shareOfLevelPct', 'effectiveFundPct', 'amount', 'leadersInLevelCount', 'updatedAt'
+      ]) &&
+      isValidId(data.pastorUid) &&
+      isValidId(data.memberId) &&
+      data.memberUid is string && data.memberUid.size() <= 128 &&
+      isValidMonthKey(data.monthKey) &&
+      payoutId == (data.pastorUid + '_' + data.memberId + '_' + data.monthKey) &&
+      isValidLeadershipLevel(data.leadershipLevel) &&
+      data.levelPct is number && data.levelPct >= 0 && data.levelPct <= 100 &&
+      data.shareOfLevelPct is number && data.shareOfLevelPct >= 0 && data.shareOfLevelPct <= 100 &&
+      data.effectiveFundPct is number && data.effectiveFundPct >= 0 && data.effectiveFundPct <= 100 &&
+      data.amount is number && data.amount >= 0 && data.amount <= 10000000 &&
+      data.leadersInLevelCount is int && data.leadersInLevelCount >= 0 && data.leadersInLevelCount <= 10000 &&
+      data.updatedAt is timestamp;
+    }
+
     // 1. Leader Operational Profiles
     match /leaders/{leaderId} {
       allow get: if isVerifiedUser() && isValidId(leaderId) && request.auth.uid == leaderId;
@@ -628,6 +650,46 @@ service cloud.firestore {
         incoming().pastorUid == existing().pastorUid &&
         incoming().updatedAt == request.time;
       allow delete: if false;
+    }
+
+    // 10. Individual Leader Monthly Offering Payouts (published by Pastor, read-only for recipient)
+    match /leaderPayouts/{payoutId} {
+      allow get: if isVerifiedUser() && isValidId(payoutId) && (
+        resource == null ||
+        existing().pastorUid == request.auth.uid ||
+        existing().memberUid == request.auth.uid
+      );
+      allow list: if isVerifiedUser() && (
+        existing().pastorUid == request.auth.uid ||
+        existing().memberUid == request.auth.uid
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(payoutId) &&
+        isPastoralRole() &&
+        isValidLeaderPayout(incoming(), payoutId) &&
+        incoming().pastorUid == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/members/$(incoming().memberId)) &&
+        (
+          get(/databases/$(database)/documents/members/$(incoming().memberId)).data.leaderUid == request.auth.uid ||
+          (
+            'uplineUids' in get(/databases/$(database)/documents/members/$(incoming().memberId)).data &&
+            request.auth.uid in get(/databases/$(database)/documents/members/$(incoming().memberId)).data.uplineUids
+          )
+        );
+      allow update: if isVerifiedUser() &&
+        isValidId(payoutId) &&
+        isPastoralRole() &&
+        isValidLeaderPayout(incoming(), payoutId) &&
+        existing().pastorUid == request.auth.uid &&
+        incoming().pastorUid == existing().pastorUid &&
+        incoming().memberId == existing().memberId &&
+        incoming().monthKey == existing().monthKey &&
+        incoming().updatedAt == request.time;
+      allow delete: if isVerifiedUser() &&
+        isValidId(payoutId) &&
+        isPastoralRole() &&
+        existing().pastorUid == request.auth.uid;
     }
   }
 }

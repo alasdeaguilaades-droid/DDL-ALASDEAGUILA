@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import {
   AppSection,
+  calculateLevelOfferingAllocation,
   calculateMonthlyQualificationPoints,
   calculateProgressPct,
   DEFAULT_FUND_DISTRIBUTION,
@@ -33,6 +34,7 @@ import {
   isExemptLeadershipLevel,
   LEADER_OFFERING_TIERS,
   LEADERSHIP_LEVELS,
+  LeaderMonthlyPayout,
   LeaderProfile,
   LeadershipLevel,
   MonthClosure,
@@ -54,6 +56,7 @@ interface ExecutiveOverviewProps {
   ownProgressLogs?: WeeklyProgress[];
   closedMonths?: Map<string, MonthClosure>;
   offerings?: OfferingRecord[];
+  ownPayouts?: LeaderMonthlyPayout[];
   fundDistribution?: FundDistributionPercentages;
   selectedWeek: string;
   recentWeeks: string[];
@@ -79,6 +82,7 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
   ownProgressLogs = [],
   closedMonths,
   offerings = [],
+  ownPayouts = [],
   fundDistribution = DEFAULT_FUND_DISTRIBUTION,
   selectedWeek,
   recentWeeks,
@@ -584,40 +588,96 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
     const effectiveLevel: LeadershipLevel = isExemptLeadershipLevel(leader.leadershipLevel)
       ? leader.leadershipLevel
       : ownMemberRecord?.leadershipLevel ?? leader.leadershipLevel;
-    const baseAmount = monthOfferings.reduce(
-      (sum, item) => sum + (Number(item.amount) || 0),
-      0
-    );
-    const pct = getLeaderOfferingPercentage(effectiveLevel, fundDistribution.pastorYFilial);
-    const amount = Math.round(((baseAmount * pct) / 100) * 100) / 100;
 
-    const projectedLevel: LeadershipLevel | null = isExemptLeadershipLevel(effectiveLevel)
-      ? null
-      : ownMonthlyStanding
-        ? ownMonthlyStanding.projectedLevel
-        : leaderQualification.projectedLevel;
-    const projectedPct = projectedLevel
-      ? getLeaderOfferingPercentage(projectedLevel, fundDistribution.pastorYFilial)
-      : pct;
-    const projectedAmount = Math.round(((baseAmount * projectedPct) / 100) * 100) / 100;
+    // Non-pastoral view: strictly personal monthly payout record synced by Pastor / Pastor de Filial
+    if (!canPastoralOverride) {
+      const matchingPayouts = ownPayouts
+        .filter((p) => p.monthKey === selectedMonth)
+        .sort((a, b) => (b.updatedAt?.seconds || 0) - (a.updatedAt?.seconds || 0));
+      const latestPayout = matchingPayouts[0] || null;
+      const levelPct =
+        latestPayout?.levelPct ?? getLeaderOfferingPercentage(effectiveLevel, fundDistribution);
 
+      return {
+        effectiveLevel,
+        hasPublishedPayout: Boolean(latestPayout),
+        levelPct,
+        shareOfLevelPct: latestPayout?.shareOfLevelPct ?? (levelPct > 0 ? 100 : 0),
+        effectiveFundPct: latestPayout?.effectiveFundPct ?? levelPct,
+        leadersInLevelCount: latestPayout?.leadersInLevelCount ?? 1,
+        amount: latestPayout?.amount ?? 0,
+        totalGeneral: 0,
+        offeringsCount: 0,
+        tierRows: [] as {
+          level: LeadershipLevel;
+          description: string;
+          levelPct: number;
+          countInLevel: number;
+          poolAmount: number;
+          perLeaderAmount: number;
+          shareOfLevelPct: number;
+          effectiveFundPct: number;
+          isCurrent: boolean;
+        }[],
+      };
+    }
+
+    // Pastoral view: full calculation across active members per leadership level
+    const totalGeneral =
+      Math.round(
+        monthOfferings.reduce((sum, item) => sum + (Number(item.amount) || 0), 0) * 100
+      ) / 100;
+
+    const countsByLevel = new Map<LeadershipLevel, number>();
+    for (const m of activeMembers) {
+      countsByLevel.set(m.leadershipLevel, (countsByLevel.get(m.leadershipLevel) || 0) + 1);
+    }
+    countsByLevel.set(effectiveLevel, (countsByLevel.get(effectiveLevel) || 0) + 1);
+
+    const tierRows = LEADER_OFFERING_TIERS.map((tier) => {
+      const levelPct = getLeaderOfferingPercentage(tier.level, fundDistribution);
+      const countInLevel = countsByLevel.get(tier.level) || 0;
+      const alloc = calculateLevelOfferingAllocation({
+        totalGeneral,
+        levelPct,
+        leadersInLevelCount: countInLevel,
+      });
+
+      return {
+        level: tier.level,
+        description: tier.description,
+        levelPct,
+        countInLevel,
+        poolAmount: alloc.poolAmount,
+        perLeaderAmount: alloc.perLeaderAmount,
+        shareOfLevelPct: alloc.shareOfLevelPct,
+        effectiveFundPct: alloc.effectiveFundPct,
+        isCurrent: tier.level === effectiveLevel,
+      };
+    });
+
+    const myRow = tierRows.find((r) => r.level === effectiveLevel);
     return {
       effectiveLevel,
-      baseAmount: Math.round(baseAmount * 100) / 100,
-      count: monthOfferings.length,
-      pct,
-      amount,
-      projectedLevel,
-      projectedPct,
-      projectedAmount,
+      hasPublishedPayout: true,
+      levelPct: myRow?.levelPct ?? getLeaderOfferingPercentage(effectiveLevel, fundDistribution),
+      shareOfLevelPct: myRow?.shareOfLevelPct ?? 100,
+      effectiveFundPct: myRow?.effectiveFundPct ?? 0,
+      leadersInLevelCount: myRow?.countInLevel ?? 1,
+      amount: myRow?.perLeaderAmount ?? 0,
+      totalGeneral,
+      offeringsCount: monthOfferings.length,
+      tierRows,
     };
   }, [
+    canPastoralOverride,
     leader.leadershipLevel,
     ownMemberRecord,
+    ownPayouts,
     monthOfferings,
-    fundDistribution.pastorYFilial,
-    ownMonthlyStanding,
-    leaderQualification.projectedLevel,
+    activeMembers,
+    fundDistribution,
+    selectedMonth,
   ]);
 
   if (loading) {
@@ -1210,17 +1270,22 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
         )}
       </section>
 
-      {/* Ofrenda del líder (correspondiente al nivel de liderazgo) */}
+      {/* Ofrenda del líder */}
       <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="px-6 py-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="space-y-1">
             <div className="flex items-center gap-2 text-xs font-medium text-slate-500">
               <CircleDollarSign className="w-4 h-4 text-[#0B1136]" />
-              <span>Participación según Nivel de Liderazgo · {formatMonthLabel(selectedMonth)}</span>
+              <span>
+                {formatLeadershipLevelLabel(leaderOfferingSummary.effectiveLevel)} ·{' '}
+                {formatMonthLabel(selectedMonth)}
+              </span>
             </div>
             <h3 className="text-lg font-bold text-slate-900">Ofrenda del líder</h3>
             <p className="text-xs text-slate-500">
-              Cálculo correspondiente a tu nivel actual ({formatLeadershipLevelLabel(leaderOfferingSummary.effectiveLevel)}) sobre las ofrendas registradas en {formatMonthLabel(selectedMonth)}.
+              {canPastoralOverride
+                ? `Cálculo y desglose detallado entre los líderes activos de cada nivel para ${formatMonthLabel(selectedMonth)}.`
+                : `Monto individual que te corresponde en ${formatMonthLabel(selectedMonth)} de acuerdo a tu nivel de liderazgo.`}
             </p>
           </div>
 
@@ -1247,110 +1312,155 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
           </div>
         </div>
 
-        <div className="p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
-          {/* Personal / Pastoral Calculation Summary */}
-          <div className="lg:col-span-5 space-y-4">
-            <div className="space-y-1">
-              <div className="text-xs font-medium text-slate-500">
-                Nivel vigente para ofrenda
+        {canPastoralOverride ? (
+          <div className="p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+            {/* Pastoral Personal Allocation */}
+            <div className="lg:col-span-5 space-y-4">
+              <div className="space-y-1">
+                <div className="text-xs font-medium text-slate-500">
+                  Tu nivel vigente
+                </div>
+                <div className="text-xl font-bold text-slate-900">
+                  {formatLeadershipLevelLabel(leaderOfferingSummary.effectiveLevel)}
+                </div>
+                <div className="text-xs text-slate-600 font-mono tabular-nums">
+                  Porcentaje del nivel: <strong className="text-[#0B1136]">{leaderOfferingSummary.levelPct}%</strong> · Porcentaje superior pastoral
+                </div>
               </div>
-              <div className="text-xl font-bold text-slate-900">
-                {formatLeadershipLevelLabel(leaderOfferingSummary.effectiveLevel)}
-              </div>
-              <div className="text-xs text-slate-600 font-mono tabular-nums">
-                Porcentaje asignado:{' '}
-                <strong className="text-[#0B1136]">{leaderOfferingSummary.pct}%</strong>
-                {isExemptLeadershipLevel(leaderOfferingSummary.effectiveLevel)
-                  ? ' · Porcentaje superior pastoral'
-                  : ''}
+
+              <div className="pt-3 border-t border-slate-200 space-y-1.5">
+                <div className="text-xs font-medium text-slate-500">
+                  Ofrenda que te toca en {formatMonthLabel(selectedMonth)}
+                </div>
+                <div className="flex flex-wrap items-baseline gap-2.5">
+                  <span className="text-3xl font-bold font-mono tabular-nums text-[#0B1136]">
+                    {formatCurrency(leaderOfferingSummary.amount)}
+                  </span>
+                  <span className="text-xs font-mono tabular-nums font-semibold text-slate-700">
+                    ({leaderOfferingSummary.shareOfLevelPct}% de ese {leaderOfferingSummary.levelPct}% · {leaderOfferingSummary.effectiveFundPct}% del total)
+                  </span>
+                </div>
+                <div className="text-xs text-slate-500 font-mono tabular-nums">
+                  Ofrenda General del mes: {formatCurrency(leaderOfferingSummary.totalGeneral)} ({leaderOfferingSummary.offeringsCount} registros) · {leaderOfferingSummary.leadersInLevelCount}{' '}
+                  {leaderOfferingSummary.leadersInLevelCount === 1 ? 'líder' : 'líderes'} en tu nivel
+                </div>
               </div>
             </div>
 
-            <div className="pt-3 border-t border-slate-200 space-y-1">
+            {/* Detailed Per-Level Division Table (Pastoral Only) */}
+            <div className="lg:col-span-7 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-medium text-slate-700">
+                  Desglose de Distribución por Nivel (dividido entre líderes del nivel)
+                </span>
+                <span className="text-slate-500 font-mono tabular-nums">
+                  Ofrenda general: {formatCurrency(leaderOfferingSummary.totalGeneral)}
+                </span>
+              </div>
+
+              <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-medium">
+                      <th className="py-2.5 px-3.5">Nivel</th>
+                      <th className="py-2.5 px-3 text-right">Líderes</th>
+                      <th className="py-2.5 px-3 text-right">Fondo del Nivel</th>
+                      <th className="py-2.5 px-3.5 text-right">Ofrenda c/u y % del Nivel</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {leaderOfferingSummary.tierRows.map((row) => (
+                      <tr
+                        key={row.level}
+                        className={row.isCurrent ? 'bg-blue-50/70' : 'bg-white'}
+                      >
+                        <td className="py-2.5 px-3.5">
+                          <span
+                            className={`font-semibold ${
+                              row.isCurrent ? 'text-[#0B1136]' : 'text-slate-900'
+                            }`}
+                          >
+                            {formatLeadershipLevelLabel(row.level)}
+                          </span>
+                          {row.isCurrent && (
+                            <span className="ml-1.5 font-semibold text-[#0B1136]">· Tú</span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
+                          {row.countInLevel}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
+                          {row.levelPct}% · {formatCurrency(row.poolAmount)}
+                        </td>
+                        <td className="py-2.5 px-3.5 text-right font-mono tabular-nums">
+                          {row.countInLevel === 0 ? (
+                            <span className="text-slate-400">Sin líderes en nivel</span>
+                          ) : row.levelPct === 0 ? (
+                            <span className="text-slate-500">$0.00 (0%)</span>
+                          ) : (
+                            <div>
+                              <span className="font-bold text-slate-900">
+                                {formatCurrency(row.perLeaderAmount)}
+                              </span>
+                              <span className="text-slate-600 ml-1.5">
+                                ({row.shareOfLevelPct}% de ese {row.levelPct}% · {row.effectiveFundPct}% total)
+                              </span>
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        ) : (
+          /* Non-Pastoral View: Strictly their own monthly offering & percentage only */
+          <div className="p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1.5">
               <div className="text-xs font-medium text-slate-500">
-                Ofrenda del líder ({formatMonthLabel(selectedMonth)})
+                Ofrenda que te corresponde en {formatMonthLabel(selectedMonth)}
               </div>
-              <div className="text-3xl font-bold font-mono tabular-nums text-[#0B1136]">
-                {formatCurrency(leaderOfferingSummary.amount)}
-              </div>
-              <div className="text-xs text-slate-500 font-mono tabular-nums">
-                {canPastoralOverride
-                  ? `Base Fondo General DDL: ${formatCurrency(leaderOfferingSummary.baseAmount)} (${leaderOfferingSummary.count} registros)`
-                  : `Base de tus ofrendas registradas: ${formatCurrency(leaderOfferingSummary.baseAmount)} (${leaderOfferingSummary.count} registros)`}
+              <div className="flex flex-wrap items-baseline gap-3">
+                <span className="text-3xl font-bold font-mono tabular-nums text-[#0B1136]">
+                  {formatCurrency(leaderOfferingSummary.amount)}
+                </span>
+                {leaderOfferingSummary.levelPct === 0 ? (
+                  <span className="text-xs font-medium text-slate-600">
+                    0% · El nivel Oyente aún no percibe porcentaje de ofrenda
+                  </span>
+                ) : leaderOfferingSummary.hasPublishedPayout ? (
+                  <span className="text-xs font-mono tabular-nums font-semibold text-slate-700">
+                    Te corresponde {leaderOfferingSummary.shareOfLevelPct}% de ese{' '}
+                    {leaderOfferingSummary.levelPct}% ({leaderOfferingSummary.effectiveFundPct}% de
+                    la ofrenda del mes)
+                  </span>
+                ) : (
+                  <span className="text-xs text-slate-500">
+                    Pendiente de actualización pastoral para {formatMonthLabel(selectedMonth)}
+                  </span>
+                )}
               </div>
             </div>
 
-            {leaderOfferingSummary.projectedLevel &&
-              leaderOfferingSummary.projectedPct > leaderOfferingSummary.pct && (
-                <div className="p-3.5 rounded-lg border border-blue-200 bg-blue-50/70 text-xs text-blue-950 space-y-1">
-                  <div className="font-semibold">
-                    Proyección al subir a{' '}
-                    {formatLeadershipLevelLabel(leaderOfferingSummary.projectedLevel)} (
-                    {leaderOfferingSummary.projectedPct}%)
-                  </div>
-                  <div className="font-mono tabular-nums">
-                    Equivale a{' '}
-                    <strong>{formatCurrency(leaderOfferingSummary.projectedAmount)}</strong> sobre
-                    la base actual del mes.
-                  </div>
+            <div className="text-left sm:text-right text-xs text-slate-500 shrink-0">
+              <div>
+                Nivel actual:{' '}
+                <strong className="text-slate-900">
+                  {formatLeadershipLevelLabel(leaderOfferingSummary.effectiveLevel)}
+                </strong>
+              </div>
+              {leaderOfferingSummary.hasPublishedPayout && leaderOfferingSummary.levelPct > 0 && (
+                <div className="font-mono tabular-nums mt-0.5">
+                  Dividido entre {leaderOfferingSummary.leadersInLevelCount}{' '}
+                  {leaderOfferingSummary.leadersInLevelCount === 1 ? 'líder' : 'líderes'} en este
+                  nivel
                 </div>
               )}
-          </div>
-
-          {/* 7-Level Reference Table */}
-          <div className="lg:col-span-7 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="font-medium text-slate-700">
-                Escala de Ofrenda según Nivel de Liderazgo
-              </span>
-              <span className="text-slate-500 font-mono tabular-nums">
-                Base evaluada: {formatCurrency(leaderOfferingSummary.baseAmount)}
-              </span>
-            </div>
-
-            <div className="divide-y divide-slate-200 border border-slate-200 rounded-lg overflow-hidden text-xs">
-              {LEADER_OFFERING_TIERS.map((tier) => {
-                const tierPct = getLeaderOfferingPercentage(
-                  tier.level,
-                  fundDistribution.pastorYFilial
-                );
-                const tierAmount =
-                  Math.round(((leaderOfferingSummary.baseAmount * tierPct) / 100) * 100) / 100;
-                const isCurrent = tier.level === leaderOfferingSummary.effectiveLevel;
-
-                return (
-                  <div
-                    key={tier.level}
-                    className={`px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 ${
-                      isCurrent ? 'bg-blue-50/70' : 'bg-white'
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <span
-                        className={`font-semibold ${
-                          isCurrent ? 'text-[#0B1136]' : 'text-slate-900'
-                        }`}
-                      >
-                        {formatLeadershipLevelLabel(tier.level)}
-                      </span>
-                      {isCurrent && (
-                        <span className="ml-2 font-semibold text-[#0B1136]">
-                          · Tu nivel actual
-                        </span>
-                      )}
-                      <span className="text-slate-500 ml-2">{tier.description}</span>
-                    </div>
-                    <div className="font-mono tabular-nums text-slate-900 font-medium shrink-0">
-                      <span>{tierPct}%</span>
-                      <span className="text-slate-400 mx-1.5">·</span>
-                      <span className="font-semibold">{formatCurrency(tierAmount)}</span>
-                    </div>
-                  </div>
-                );
-              })}
             </div>
           </div>
-        </div>
+        )}
       </section>
 
       {members.length === 0 ? (

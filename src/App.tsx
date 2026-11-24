@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import { AuthGate } from './components/AuthGate';
 import { DashboardLayout } from './components/DashboardLayout';
@@ -38,24 +38,29 @@ import {
   subscribeToMembers,
   subscribeToMonthClosures,
   subscribeToOfferings,
+  subscribeToOwnLeaderPayouts,
   subscribeToOwnLinkedRecord,
-  subscribeToOwnOfferings,
   subscribeToWeeklyProgress,
+  syncLeaderMonthlyPayouts,
   updateLeaderProfileData,
   updateNetworkMember,
   upsertWeeklyProgress,
 } from './firebase/ddlService';
 import {
   AppSection,
+  calculateLevelOfferingAllocation,
   DEFAULT_FUND_DISTRIBUTION,
   EvidenceCategory,
   formatMonthLabel,
   FundDistributionPercentages,
+  getCurrentMonthKey,
   getIsoWeekKey,
+  getLeaderOfferingPercentage,
   getMonthKeyFromWeekKey,
   getRecentMonthKeys,
   getRecentWeekKeys,
   isExemptLeadershipLevel,
+  LeaderMonthlyPayout,
   LeaderPrivateContact,
   LeaderProfile,
   LeadershipLevel,
@@ -83,13 +88,14 @@ function AppShell() {
   const [ownProgressLogs, setOwnProgressLogs] = useState<WeeklyProgress[]>([]);
   const [monthClosures, setMonthClosures] = useState<MonthClosure[]>([]);
   const [offerings, setOfferings] = useState<OfferingRecord[]>([]);
-  const [ownOfferings, setOwnOfferings] = useState<OfferingRecord[]>([]);
+  const [ownPayouts, setOwnPayouts] = useState<LeaderMonthlyPayout[]>([]);
   const [fundDistribution, setFundDistribution] = useState<FundDistributionPercentages>(
     () => ({ ...DEFAULT_FUND_DISTRIBUTION })
   );
   const [dataLoading, setDataLoading] = useState(true);
   const [fundLoading, setFundLoading] = useState(false);
   const [asyncError, setAsyncError] = useState<Error | null>(null);
+  const lastPayoutFingerprintRef = useRef<string>('');
 
   const [activeSection, setActiveSection] = useState<AppSection>('overview');
   const recentWeeks = useMemo(() => getRecentWeekKeys(6), []);
@@ -141,8 +147,9 @@ function AppShell() {
         setOwnProgressLogs([]);
         setMonthClosures([]);
         setOfferings([]);
-        setOwnOfferings([]);
+        setOwnPayouts([]);
         setFundDistribution({ ...DEFAULT_FUND_DISTRIBUTION });
+        lastPayoutFingerprintRef.current = '';
         setAuthReady(true);
         return;
       }
@@ -256,11 +263,11 @@ function AppShell() {
     }
   }, [leaderProfile, isPastoralRole, activeSection]);
 
-  // Offerings & Fund Settings listeners
+  // Offerings, Payouts & Fund Settings listeners
   useEffect(() => {
     if (!authReady || !firebaseUser || !leaderProfile) {
       setOfferings([]);
-      setOwnOfferings([]);
+      setOwnPayouts([]);
       setFundDistribution({ ...DEFAULT_FUND_DISTRIBUTION });
       setFundLoading(false);
       return;
@@ -270,15 +277,15 @@ function AppShell() {
       setOfferings([]);
       setFundDistribution({ ...DEFAULT_FUND_DISTRIBUTION });
       setFundLoading(false);
-      const unsubOwnOfferings = subscribeToOwnOfferings(
+      const unsubOwnPayouts = subscribeToOwnLeaderPayouts(
         firebaseUser.uid,
-        (items) => setOwnOfferings(items),
+        (items) => setOwnPayouts(items),
         (err) => setAsyncError(err)
       );
-      return () => unsubOwnOfferings();
+      return () => unsubOwnPayouts();
     }
 
-    setOwnOfferings([]);
+    setOwnPayouts([]);
     setFundLoading(true);
     const unsubOfferings = subscribeToOfferings(
       firebaseUser.uid,
@@ -300,6 +307,97 @@ function AppShell() {
       unsubFundSettings();
     };
   }, [authReady, firebaseUser, leaderProfile, isPastoralRole]);
+
+  // Pastoral Auto-Sync: compute per-leader divided payouts for each active month without exposing global totals
+  useEffect(() => {
+    if (
+      !authReady ||
+      !firebaseUser ||
+      !leaderProfile ||
+      !isPastoralRole ||
+      dataLoading ||
+      fundLoading ||
+      members.length === 0
+    ) {
+      return;
+    }
+
+    const activeMembers = members.filter((m) => m.status !== 'Inactivo');
+    if (activeMembers.length === 0) return;
+
+    const countsByLevel = new Map<LeadershipLevel, number>();
+    for (const m of activeMembers) {
+      countsByLevel.set(m.leadershipLevel, (countsByLevel.get(m.leadershipLevel) || 0) + 1);
+    }
+    countsByLevel.set(
+      leaderProfile.leadershipLevel,
+      (countsByLevel.get(leaderProfile.leadershipLevel) || 0) + 1
+    );
+
+    const monthTotals = new Map<string, number>();
+    monthTotals.set(getCurrentMonthKey(), 0);
+    for (const off of offerings) {
+      if (off.monthKey) {
+        monthTotals.set(off.monthKey, (monthTotals.get(off.monthKey) || 0) + (Number(off.amount) || 0));
+      }
+    }
+
+    const payoutsToSync: {
+      memberId: string;
+      memberUid: string;
+      monthKey: string;
+      leadershipLevel: LeadershipLevel;
+      levelPct: number;
+      shareOfLevelPct: number;
+      effectiveFundPct: number;
+      amount: number;
+      leadersInLevelCount: number;
+    }[] = [];
+
+    monthTotals.forEach((totalGeneral, monthKey) => {
+      for (const m of activeMembers) {
+        const levelPct = getLeaderOfferingPercentage(m.leadershipLevel, fundDistribution);
+        const count = countsByLevel.get(m.leadershipLevel) || 1;
+        const alloc = calculateLevelOfferingAllocation({
+          totalGeneral,
+          levelPct,
+          leadersInLevelCount: count,
+        });
+        payoutsToSync.push({
+          memberId: m.id,
+          memberUid: m.linkedUid || '',
+          monthKey,
+          leadershipLevel: m.leadershipLevel,
+          levelPct,
+          shareOfLevelPct: alloc.shareOfLevelPct,
+          effectiveFundPct: alloc.effectiveFundPct,
+          amount: alloc.perLeaderAmount,
+          leadersInLevelCount: count,
+        });
+      }
+    });
+
+    const fingerprint = JSON.stringify(payoutsToSync);
+    if (fingerprint === lastPayoutFingerprintRef.current) return;
+    lastPayoutFingerprintRef.current = fingerprint;
+
+    void syncLeaderMonthlyPayouts({
+      pastor: leaderProfile,
+      payouts: payoutsToSync,
+    }).catch(() => {
+      lastPayoutFingerprintRef.current = '';
+    });
+  }, [
+    authReady,
+    firebaseUser,
+    leaderProfile,
+    isPastoralRole,
+    dataLoading,
+    fundLoading,
+    members,
+    offerings,
+    fundDistribution,
+  ]);
 
   const handleOpenNewMember = (sponsorId: string = 'ROOT') => {
     setEditingMember(null);
@@ -648,7 +746,8 @@ function AppShell() {
             ownMemberRecord={ownMemberRecord}
             ownProgressLogs={ownProgressLogs}
             closedMonths={closedMonthsMap}
-            offerings={isPastoralRole ? offerings : ownOfferings}
+            offerings={isPastoralRole ? offerings : []}
+            ownPayouts={ownPayouts}
             fundDistribution={fundDistribution}
             selectedWeek={selectedWeek}
             recentWeeks={recentWeeks}

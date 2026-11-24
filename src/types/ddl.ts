@@ -185,6 +185,21 @@ export interface FundDistributionSettings extends FundDistributionPercentages {
   updatedAt?: Timestamp;
 }
 
+export interface LeaderMonthlyPayout {
+  id: string;
+  pastorUid: string;
+  memberId: string;
+  memberUid: string;
+  monthKey: string; // YYYY-MM
+  leadershipLevel: LeadershipLevel;
+  levelPct: number;
+  shareOfLevelPct: number;
+  effectiveFundPct: number;
+  amount: number;
+  leadersInLevelCount: number;
+  updatedAt: Timestamp;
+}
+
 export const DEFAULT_FUND_DISTRIBUTION: FundDistributionPercentages = {
   pastorYFilial: 35,
   lideresPastorales: 20,
@@ -560,14 +575,72 @@ export const LEADER_OFFERING_TIERS: LeaderOfferingTier[] = [
 
 export function getLeaderOfferingPercentage(
   level: LeadershipLevel,
-  pastorPctOverride?: number
+  distributionOrPastorPct?: FundDistributionPercentages | number
 ): number {
+  const pastorPct =
+    typeof distributionOrPastorPct === 'number'
+      ? distributionOrPastorPct
+      : distributionOrPastorPct?.pastorYFilial;
+  const pastoralLeaderPct =
+    typeof distributionOrPastorPct === 'object' && distributionOrPastorPct !== null
+      ? distributionOrPastorPct.lideresPastorales
+      : DEFAULT_FUND_DISTRIBUTION.lideresPastorales;
+
   if (level === 'Pastor' || level === 'Pastor de Filial') {
-    return typeof pastorPctOverride === 'number' && Number.isFinite(pastorPctOverride)
-      ? pastorPctOverride
+    return typeof pastorPct === 'number' && Number.isFinite(pastorPct)
+      ? pastorPct
       : DEFAULT_FUND_DISTRIBUTION.pastorYFilial;
+  }
+  if (level === 'Líder Pastoral') {
+    return typeof pastoralLeaderPct === 'number' && Number.isFinite(pastoralLeaderPct)
+      ? pastoralLeaderPct
+      : DEFAULT_FUND_DISTRIBUTION.lideresPastorales;
   }
   const found = LEADER_OFFERING_TIERS.find((t) => t.level === level);
   return found ? found.defaultPct : 0;
+}
+
+/**
+ * Computes the pooled offering and per-leader split for a given leadership level.
+ * E.g. if totalGeneral = $500, levelPct = 20%, and leadersInLevel = 4:
+ * - poolAmount = $100.00
+ * - perLeaderAmount = $25.00
+ * - shareOfLevelPct = 25% (25% of that 20%)
+ * - effectiveFundPct = 5% (of totalGeneral)
+ */
+export function calculateLevelOfferingAllocation(params: {
+  totalGeneral: number;
+  levelPct: number;
+  leadersInLevelCount: number;
+}): {
+  poolAmount: number;
+  perLeaderAmount: number;
+  shareOfLevelPct: number;
+  effectiveFundPct: number;
+} {
+  const totalGeneral = Math.max(0, Number(params.totalGeneral) || 0);
+  const levelPct = Math.max(0, Number(params.levelPct) || 0);
+  const count = Math.max(0, Math.floor(Number(params.leadersInLevelCount) || 0));
+
+  const poolAmount = Math.round(((totalGeneral * levelPct) / 100) * 100) / 100;
+  if (count <= 0 || levelPct <= 0) {
+    return {
+      poolAmount,
+      perLeaderAmount: 0,
+      shareOfLevelPct: 0,
+      effectiveFundPct: 0,
+    };
+  }
+
+  const perLeaderAmount = Math.round((poolAmount / count) * 100) / 100;
+  const shareOfLevelPct = Math.round((100 / count) * 10) / 10;
+  const effectiveFundPct = Math.round((levelPct / count) * 10) / 10;
+
+  return {
+    poolAmount,
+    perLeaderAmount,
+    shareOfLevelPct,
+    effectiveFundPct,
+  };
 }
 

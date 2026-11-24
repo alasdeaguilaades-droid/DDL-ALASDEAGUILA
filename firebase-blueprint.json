@@ -633,6 +633,80 @@
         "pastorYFilial",
         "updatedAt"
       ]
+    },
+    "LeaderMonthlyPayout": {
+      "title": "LeaderMonthlyPayout",
+      "description": "Cálculo individual mensual de ofrenda que corresponde a un miembro/líder según su nivel de liderazgo y la cantidad de líderes en ese nivel.",
+      "type": "object",
+      "properties": {
+        "pastorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "memberId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "memberUid": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "monthKey": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^\\d{4}-\\d{2}$"
+        },
+        "leadershipLevel": {
+          "type": "string",
+          "enum": [
+            "Oyente",
+            "Miembro",
+            "Discípulo",
+            "Líder de Línea",
+            "Líder Pastoral",
+            "Pastor de Filial",
+            "Pastor"
+          ]
+        },
+        "levelPct": {
+          "type": "number"
+        },
+        "shareOfLevelPct": {
+          "type": "number"
+        },
+        "effectiveFundPct": {
+          "type": "number"
+        },
+        "amount": {
+          "type": "number"
+        },
+        "leadersInLevelCount": {
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "pastorUid",
+        "memberId",
+        "memberUid",
+        "monthKey",
+        "leadershipLevel",
+        "levelPct",
+        "shareOfLevelPct",
+        "effectiveFundPct",
+        "amount",
+        "leadersInLevelCount",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -671,6 +745,10 @@
     "/fundSettings/{pastorUid}": {
       "schema": { "$ref": "#/entities/FundDistributionSettings" },
       "description": "Porcentajes de distribución del Fondo General DDL por autoridad pastoral."
+    },
+    "/leaderPayouts/{payoutId}": {
+      "schema": { "$ref": "#/entities/LeaderMonthlyPayout" },
+      "description": "Ofrenda individual mensual asignada a cada líder según su nivel y división entre líderes del mismo nivel."
     }
   }
 }

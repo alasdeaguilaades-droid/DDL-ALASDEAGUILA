@@ -19,6 +19,7 @@ import {
   FundDistributionPercentages,
   Invitation,
   isExemptLeadershipLevel,
+  LeaderMonthlyPayout,
   LeaderPrivateContact,
   LeaderProfile,
   LeadershipLevel,
@@ -1227,6 +1228,105 @@ export async function saveFundSettings(
         ...clean,
         updatedAt: serverTimestamp(),
       });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export function subscribeToOwnLeaderPayouts(
+  memberUid: string,
+  onData: (payouts: LeaderMonthlyPayout[]) => void,
+  onError: (err: Error) => void
+): () => void {
+  const path = 'leaderPayouts';
+  return onSnapshot(
+    query(collection(db, path), where('memberUid', '==', memberUid)),
+    (snapshot) => {
+      const list = snapshot.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<LeaderMonthlyPayout, 'id'>),
+      }));
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export async function syncLeaderMonthlyPayouts(params: {
+  pastor: LeaderProfile;
+  payouts: {
+    memberId: string;
+    memberUid: string;
+    monthKey: string;
+    leadershipLevel: LeadershipLevel;
+    levelPct: number;
+    shareOfLevelPct: number;
+    effectiveFundPct: number;
+    amount: number;
+    leadersInLevelCount: number;
+  }[];
+}): Promise<void> {
+  const { pastor, payouts } = params;
+  if (!isExemptLeadershipLevel(pastor.leadershipLevel) || payouts.length === 0) {
+    return;
+  }
+
+  const path = 'leaderPayouts';
+  try {
+    // Load existing payouts owned by this pastor so we only write changes
+    const existingSnap = await getDocs(
+      query(collection(db, path), where('pastorUid', '==', pastor.uid))
+    );
+    const existingById = new Map<string, LeaderMonthlyPayout>();
+    existingSnap.forEach((d) => {
+      existingById.set(d.id, { id: d.id, ...(d.data() as Omit<LeaderMonthlyPayout, 'id'>) });
+    });
+
+    const toWrite = payouts.filter((item) => {
+      const id = `${pastor.uid}_${item.memberId}_${item.monthKey}`;
+      const prev = existingById.get(id);
+      if (!prev) return true;
+      return (
+        prev.memberUid !== item.memberUid ||
+        prev.leadershipLevel !== item.leadershipLevel ||
+        prev.levelPct !== item.levelPct ||
+        prev.shareOfLevelPct !== item.shareOfLevelPct ||
+        prev.effectiveFundPct !== item.effectiveFundPct ||
+        prev.amount !== item.amount ||
+        prev.leadersInLevelCount !== item.leadersInLevelCount
+      );
+    });
+
+    if (toWrite.length === 0) return;
+
+    const CHUNK = 450;
+    for (let i = 0; i < toWrite.length; i += CHUNK) {
+      const slice = toWrite.slice(i, i + CHUNK);
+      const batch = writeBatch(db);
+      for (const item of slice) {
+        const id = `${pastor.uid}_${item.memberId}_${item.monthKey}`;
+        batch.set(doc(db, path, id), {
+          pastorUid: pastor.uid,
+          memberId: item.memberId,
+          memberUid: item.memberUid,
+          monthKey: item.monthKey,
+          leadershipLevel: item.leadershipLevel,
+          levelPct: item.levelPct,
+          shareOfLevelPct: item.shareOfLevelPct,
+          effectiveFundPct: item.effectiveFundPct,
+          amount: item.amount,
+          leadersInLevelCount: item.leadersInLevelCount,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
