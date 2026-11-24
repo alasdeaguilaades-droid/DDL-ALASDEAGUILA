@@ -14,6 +14,7 @@ import {
   formatMonthLabel,
   FundDistributionPercentages,
   getCurrentMonthKey,
+  getLeaderOfferingPercentage,
   getRecentMonthKeys,
   isExemptLeadershipLevel,
   LeaderProfile,
@@ -50,15 +51,15 @@ const DISTRIBUTION_BUCKETS: DistributionBucketMeta[] = [
   },
   {
     key: 'lideresPastorales',
-    label: 'Líderes Pastorales',
-    subtitle: 'Respaldo y desarrollo de liderazgo pastoral activo',
+    label: 'Líderes Pastorales y de Línea',
+    subtitle: 'Se reparte únicamente entre Líder de Línea y Líder Pastoral',
     color: '#D97706',
     barClass: 'bg-amber-600',
   },
   {
     key: 'proyectosInfraestructura',
-    label: 'Proyectos de Infraestructura',
-    subtitle: 'Mejoras físicas, equipamiento y espacios de reunión',
+    label: 'Proyectos y Ayuda Social',
+    subtitle: 'Proyectos de mejora, equipamiento y asistencia solidaria a familias',
     color: '#2563EB',
     barClass: 'bg-blue-600',
   },
@@ -71,8 +72,8 @@ const DISTRIBUTION_BUCKETS: DistributionBucketMeta[] = [
   },
   {
     key: 'ayudaSocial',
-    label: 'Ayuda Social',
-    subtitle: 'Asistencia solidaria a familias y comunidad',
+    label: 'Diezmo',
+    subtitle: 'Aporte ministerial de diezmo del Fondo General DDL',
     color: '#059669',
     barClass: 'bg-emerald-600',
   },
@@ -215,8 +216,13 @@ export const GeneralFundView: React.FC<GeneralFundViewProps> = ({
     return DISTRIBUTION_BUCKETS.map((meta) => {
       const pct = Number(distribution[meta.key]) || 0;
       const allocatedAmount = Math.round(((totalAmount * pct) / 100) * 100) / 100;
+      const dynamicSubtitle =
+        meta.key === 'lideresPastorales'
+          ? `Líder de Línea (${getLeaderOfferingPercentage('Líder de Línea', distribution)}%) · Líder Pastoral (${getLeaderOfferingPercentage('Líder Pastoral', distribution)}%)`
+          : meta.subtitle;
       return {
         ...meta,
+        subtitle: dynamicSubtitle,
         pct,
         allocatedAmount,
       };

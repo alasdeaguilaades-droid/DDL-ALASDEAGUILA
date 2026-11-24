@@ -59,6 +59,7 @@ import {
   getCurrentMonthKey,
   getIsoWeekKey,
   getLeaderOfferingPercentage,
+  getLeadersSharingLevelCount,
   getMonthKeyFromWeekKey,
   getRecentMonthKeys,
   getRecentWeekKeys,
@@ -382,7 +383,7 @@ function AppShell() {
     monthTotals.forEach((totalGeneral, monthKey) => {
       for (const m of activeMembers) {
         const levelPct = getLeaderOfferingPercentage(m.leadershipLevel, fundDistribution);
-        const count = countsByLevel.get(m.leadershipLevel) || 1;
+        const count = getLeadersSharingLevelCount(m.leadershipLevel, countsByLevel) || 1;
         const alloc = calculateLevelOfferingAllocation({
           totalGeneral,
           levelPct,

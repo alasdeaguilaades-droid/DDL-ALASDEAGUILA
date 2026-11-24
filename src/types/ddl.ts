@@ -663,6 +663,16 @@ export interface LeaderOfferingTier {
   description: string;
 }
 
+export const LEADERSHIP_POOL_WEIGHTS: Record<LeadershipLevel, number> = {
+  Oyente: 0,
+  Miembro: 0,
+  Discípulo: 0,
+  'Líder de Línea': 0.4, // 40% del 20% = 8% del Fondo General
+  'Líder Pastoral': 0.6, // 60% del 20% = 12% del Fondo General
+  'Pastor de Filial': 1, // Comparte el fondo superior pastorYFilial (35%)
+  Pastor: 1, // Comparte el fondo superior pastorYFilial (35%)
+};
+
 export const LEADER_OFFERING_TIERS: LeaderOfferingTier[] = [
   {
     level: 'Oyente',
@@ -671,33 +681,33 @@ export const LEADER_OFFERING_TIERS: LeaderOfferingTier[] = [
   },
   {
     level: 'Miembro',
-    defaultPct: 5,
-    description: 'Participación inicial por cumplimiento en audios y devocionales.',
+    defaultPct: 0,
+    description: 'Etapa de formación básica; aún no percibe porcentaje de ofrenda.',
   },
   {
     level: 'Discípulo',
-    defaultPct: 10,
-    description: 'Reconocimiento por constancia en los pilares del modelo educativo.',
+    defaultPct: 0,
+    description: 'Etapa de consolidación educativa; aún no percibe porcentaje de ofrenda.',
   },
   {
     level: 'Líder de Línea',
-    defaultPct: 15,
-    description: 'Asignación por conducción activa de línea discipular.',
+    defaultPct: 8,
+    description: '40% del fondo de liderazgo (8% del Fondo General DDL).',
   },
   {
     level: 'Líder Pastoral',
-    defaultPct: 20,
-    description: 'Respaldo de liderazgo pastoral por excelencia mensual.',
+    defaultPct: 12,
+    description: '60% del fondo de liderazgo (12% del Fondo General DDL).',
   },
   {
     level: 'Pastor de Filial',
     defaultPct: DEFAULT_FUND_DISTRIBUTION.pastorYFilial,
-    description: 'Porcentaje superior correspondiente a Pastor de Filial.',
+    description: 'Comparte el porcentaje superior asignado a Pastor y Pastor de Filial (35%).',
   },
   {
     level: 'Pastor',
     defaultPct: DEFAULT_FUND_DISTRIBUTION.pastorYFilial,
-    description: 'Porcentaje superior correspondiente a Pastor General.',
+    description: 'Comparte el porcentaje superior asignado a Pastor y Pastor de Filial (35%).',
   },
 ];
 
@@ -709,7 +719,7 @@ export function getLeaderOfferingPercentage(
     typeof distributionOrPastorPct === 'number'
       ? distributionOrPastorPct
       : distributionOrPastorPct?.pastorYFilial;
-  const pastoralLeaderPct =
+  const leadershipPoolPct =
     typeof distributionOrPastorPct === 'object' && distributionOrPastorPct !== null
       ? distributionOrPastorPct.lideresPastorales
       : DEFAULT_FUND_DISTRIBUTION.lideresPastorales;
@@ -719,22 +729,36 @@ export function getLeaderOfferingPercentage(
       ? pastorPct
       : DEFAULT_FUND_DISTRIBUTION.pastorYFilial;
   }
-  if (level === 'Líder Pastoral') {
-    return typeof pastoralLeaderPct === 'number' && Number.isFinite(pastoralLeaderPct)
-      ? pastoralLeaderPct
+
+  const safePool =
+    typeof leadershipPoolPct === 'number' && Number.isFinite(leadershipPoolPct)
+      ? Math.max(0, leadershipPoolPct)
       : DEFAULT_FUND_DISTRIBUTION.lideresPastorales;
+  const weight = LEADERSHIP_POOL_WEIGHTS[level] ?? 0;
+  return Math.round(safePool * weight * 100) / 100;
+}
+
+/**
+ * Pastor General y Pastor de Filial comparten el mismo rubro superior (pastorYFilial),
+ * mientras cada nivel restante divide su porcentaje asignado entre los líderes activos de ese nivel.
+ */
+export function getLeadersSharingLevelCount(
+  level: LeadershipLevel,
+  countsByLevel: Map<LeadershipLevel, number>
+): number {
+  if (level === 'Pastor' || level === 'Pastor de Filial') {
+    return (countsByLevel.get('Pastor') || 0) + (countsByLevel.get('Pastor de Filial') || 0);
   }
-  const found = LEADER_OFFERING_TIERS.find((t) => t.level === level);
-  return found ? found.defaultPct : 0;
+  return countsByLevel.get(level) || 0;
 }
 
 /**
  * Computes the pooled offering and per-leader split for a given leadership level.
- * E.g. if totalGeneral = $500, levelPct = 20%, and leadersInLevel = 4:
- * - poolAmount = $100.00
- * - perLeaderAmount = $25.00
- * - shareOfLevelPct = 25% (25% of that 20%)
- * - effectiveFundPct = 5% (of totalGeneral)
+ * E.g. if totalGeneral = $500, levelPct = 8% (Líder Pastoral = 40% of 20%), and leadersInLevel = 2:
+ * - poolAmount = $40.00
+ * - perLeaderAmount = $20.00
+ * - shareOfLevelPct = 50% (50% of that 8%)
+ * - effectiveFundPct = 4% (of totalGeneral)
  */
 export function calculateLevelOfferingAllocation(params: {
   totalGeneral: number;

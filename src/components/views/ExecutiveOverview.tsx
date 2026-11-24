@@ -28,6 +28,7 @@ import {
   getComplianceStatus,
   getCurrentMonthKey,
   getLeaderOfferingPercentage,
+  getLeadersSharingLevelCount,
   getMonthKeyFromWeekKey,
   getNextTierTarget,
   getQualifiedLevelFromMonthlyPoints,
@@ -708,11 +709,25 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
         amount: latestPayout?.amount ?? 0,
         totalGeneral: 0,
         offeringsCount: 0,
+        fundBreakdown: null as null | {
+          infraPct: number;
+          infraAmount: number;
+          ahorroPct: number;
+          ahorroAmount: number;
+          ayudaPct: number;
+          ayudaAmount: number;
+          lideresPoolPct: number;
+          lideresPoolAmount: number;
+          pastorPoolPct: number;
+          pastorPoolAmount: number;
+        },
         tierRows: [] as {
           level: LeadershipLevel;
           description: string;
           levelPct: number;
           countInLevel: number;
+          sharingCount: number;
+          isSharedPastoral: boolean;
           poolAmount: number;
           perLeaderAmount: number;
           shareOfLevelPct: number;
@@ -737,10 +752,11 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
     const tierRows = LEADER_OFFERING_TIERS.map((tier) => {
       const levelPct = getLeaderOfferingPercentage(tier.level, fundDistribution);
       const countInLevel = countsByLevel.get(tier.level) || 0;
+      const sharingCount = getLeadersSharingLevelCount(tier.level, countsByLevel);
       const alloc = calculateLevelOfferingAllocation({
         totalGeneral,
         levelPct,
-        leadersInLevelCount: countInLevel,
+        leadersInLevelCount: countInLevel > 0 ? sharingCount : 0,
       });
 
       return {
@@ -748,6 +764,8 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
         description: tier.description,
         levelPct,
         countInLevel,
+        sharingCount,
+        isSharedPastoral: tier.level === 'Pastor' || tier.level === 'Pastor de Filial',
         poolAmount: alloc.poolAmount,
         perLeaderAmount: alloc.perLeaderAmount,
         shareOfLevelPct: alloc.shareOfLevelPct,
@@ -757,16 +775,34 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
     });
 
     const myRow = tierRows.find((r) => r.level === effectiveLevel);
+    const infraPct = Number(fundDistribution.proyectosInfraestructura) || 0;
+    const ahorroPct = Number(fundDistribution.ahorroGeneral) || 0;
+    const ayudaPct = Number(fundDistribution.ayudaSocial) || 0;
+    const lideresPoolPct = Number(fundDistribution.lideresPastorales) || 0;
+    const pastorPoolPct = Number(fundDistribution.pastorYFilial) || 0;
+
     return {
       effectiveLevel,
       hasPublishedPayout: true,
       levelPct: myRow?.levelPct ?? getLeaderOfferingPercentage(effectiveLevel, fundDistribution),
       shareOfLevelPct: myRow?.shareOfLevelPct ?? 100,
       effectiveFundPct: myRow?.effectiveFundPct ?? 0,
-      leadersInLevelCount: myRow?.countInLevel ?? 1,
+      leadersInLevelCount: myRow?.sharingCount ?? 1,
       amount: myRow?.perLeaderAmount ?? 0,
       totalGeneral,
       offeringsCount: monthOfferings.length,
+      fundBreakdown: {
+        infraPct,
+        infraAmount: Math.round(((totalGeneral * infraPct) / 100) * 100) / 100,
+        ahorroPct,
+        ahorroAmount: Math.round(((totalGeneral * ahorroPct) / 100) * 100) / 100,
+        ayudaPct,
+        ayudaAmount: Math.round(((totalGeneral * ayudaPct) / 100) * 100) / 100,
+        lideresPoolPct,
+        lideresPoolAmount: Math.round(((totalGeneral * lideresPoolPct) / 100) * 100) / 100,
+        pastorPoolPct,
+        pastorPoolAmount: Math.round(((totalGeneral * pastorPoolPct) / 100) * 100) / 100,
+      },
       tierRows,
     };
   }, [
@@ -1463,12 +1499,52 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
             <div className="lg:col-span-7 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="font-medium text-slate-700">
-                  Desglose de Distribución por Nivel (dividido entre líderes del nivel)
+                  Desglose del 100% del Fondo General DDL por Destino y Nivel
                 </span>
                 <span className="text-slate-500 font-mono tabular-nums">
                   Ofrenda general: {formatCurrency(leaderOfferingSummary.totalGeneral)}
                 </span>
               </div>
+
+              {leaderOfferingSummary.fundBreakdown && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] bg-slate-50 border border-slate-200 rounded-lg p-3">
+                  <div>
+                    <div className="font-semibold text-slate-800">
+                      Proyectos y Ayuda, Ahorro y Diezmo (
+                      {Math.round(
+                        (leaderOfferingSummary.fundBreakdown.infraPct +
+                          leaderOfferingSummary.fundBreakdown.ahorroPct +
+                          leaderOfferingSummary.fundBreakdown.ayudaPct) *
+                          10
+                      ) / 10}
+                      %)
+                    </div>
+                    <div className="text-slate-600 font-mono tabular-nums mt-0.5">
+                      Proy. y Ayuda {leaderOfferingSummary.fundBreakdown.infraPct}% · Ahorro{' '}
+                      {leaderOfferingSummary.fundBreakdown.ahorroPct}% · Diezmo{' '}
+                      {leaderOfferingSummary.fundBreakdown.ayudaPct}%
+                    </div>
+                  </div>
+                  <div>
+                    <div className="font-semibold text-slate-800">
+                      Niveles de Liderazgo ({leaderOfferingSummary.fundBreakdown.lideresPoolPct}%)
+                    </div>
+                    <div className="text-slate-600 font-mono tabular-nums mt-0.5">
+                      {formatCurrency(leaderOfferingSummary.fundBreakdown.lideresPoolAmount)} entre
+                      Líder de Línea y Líder Pastoral
+                    </div>
+                  </div>
+                  <div>
+                    <div className="font-semibold text-[#0B1136]">
+                      Cobertura Pastoral ({leaderOfferingSummary.fundBreakdown.pastorPoolPct}%)
+                    </div>
+                    <div className="text-slate-600 font-mono tabular-nums mt-0.5">
+                      {formatCurrency(leaderOfferingSummary.fundBreakdown.pastorPoolAmount)}{' '}
+                      compartido Pastor / Filial
+                    </div>
+                  </div>
+                </div>
+              )}
 
               <div className="overflow-x-auto border border-slate-200 rounded-lg">
                 <table className="w-full text-left border-collapse text-xs">
@@ -1502,7 +1578,8 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
                           {row.countInLevel}
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
-                          {row.levelPct}% · {formatCurrency(row.poolAmount)}
+                          {row.levelPct}%{row.isSharedPastoral ? ' (comp.)' : ''} ·{' '}
+                          {formatCurrency(row.poolAmount)}
                         </td>
                         <td className="py-2.5 px-3.5 text-right font-mono tabular-nums">
                           {row.countInLevel === 0 ? (
@@ -1540,7 +1617,9 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
                 </span>
                 {leaderOfferingSummary.levelPct === 0 ? (
                   <span className="text-xs font-medium text-slate-600">
-                    0% · El nivel Oyente aún no percibe porcentaje de ofrenda
+                    0% · El nivel{' '}
+                    {formatLeadershipLevelLabel(leaderOfferingSummary.effectiveLevel)} aún no percibe
+                    porcentaje de ofrenda
                   </span>
                 ) : leaderOfferingSummary.hasPublishedPayout ? (
                   <span className="text-xs font-mono tabular-nums font-semibold text-slate-700">

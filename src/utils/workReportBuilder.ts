@@ -5,6 +5,7 @@ import {
   EVIDENCE_CATEGORIES,
   FundDistributionPercentages,
   getLeaderOfferingPercentage,
+  getLeadersSharingLevelCount,
   getMonthKeyFromWeekKey,
   isExemptLeadershipLevel,
   LEADERSHIP_LEVELS,
@@ -161,7 +162,7 @@ export function buildWorkReportPayload(params: {
     pointsSum += pts.totalPoints;
 
     const levelPct = getLeaderOfferingPercentage(finalLevel, fundDistribution);
-    const countInLevel = activeLevelCounts.get(finalLevel) || 1;
+    const countInLevel = getLeadersSharingLevelCount(finalLevel, activeLevelCounts) || 1;
     const monthlyOfferingAmount =
       m.status === 'Inactivo'
         ? 0
@@ -288,7 +289,7 @@ export function buildWorkReportPayload(params: {
         ) / 100,
     },
     {
-      label: 'Proyectos de Infraestructura',
+      label: 'Proyectos y Ayuda Social',
       pct: Number(fundDistribution.proyectosInfraestructura) || 0,
       amount:
         Math.round(
@@ -306,7 +307,7 @@ export function buildWorkReportPayload(params: {
         ) / 100,
     },
     {
-      label: 'Ayuda Social',
+      label: 'Diezmo',
       pct: Number(fundDistribution.ayudaSocial) || 0,
       amount:
         Math.round(
