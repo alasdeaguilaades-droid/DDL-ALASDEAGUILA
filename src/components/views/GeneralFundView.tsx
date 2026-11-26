@@ -40,44 +40,49 @@ interface DistributionBucketMeta {
   isSuperior?: boolean;
 }
 
-const DISTRIBUTION_BUCKETS: DistributionBucketMeta[] = [
-  {
-    key: 'pastorYFilial',
-    label: 'Pastor y Pastor de Filial',
-    subtitle: 'Porcentaje superior asignado a cobertura pastoral',
-    color: '#0B1136',
-    barClass: 'bg-[#0B1136]',
-    isSuperior: true,
-  },
-  {
-    key: 'lideresPastorales',
-    label: 'Líderes Pastorales y de Línea',
-    subtitle: 'Se reparte únicamente entre Líder de Línea y Líder Pastoral',
-    color: '#D97706',
-    barClass: 'bg-amber-600',
-  },
-  {
-    key: 'proyectosInfraestructura',
-    label: 'Proyectos y Ayuda Social',
-    subtitle: 'Proyectos de mejora, equipamiento y asistencia solidaria a familias',
-    color: '#2563EB',
-    barClass: 'bg-blue-600',
-  },
-  {
-    key: 'ahorroGeneral',
-    label: 'Ahorro General',
-    subtitle: 'Reserva estratégica y sostenibilidad del centro DDL',
-    color: '#475569',
-    barClass: 'bg-slate-600',
-  },
-  {
-    key: 'ayudaSocial',
-    label: 'Diezmo',
-    subtitle: 'Aporte ministerial de diezmo del Fondo General DDL',
-    color: '#059669',
-    barClass: 'bg-emerald-600',
-  },
-];
+function getDistributionBuckets(pastorLevel: LeaderProfile['leadershipLevel']): DistributionBucketMeta[] {
+  const isFilialPastor = pastorLevel === 'Pastor de Filial';
+  return [
+    {
+      key: 'pastorYFilial',
+      label: isFilialPastor ? 'Pastor de Filial' : 'Pastor General',
+      subtitle: isFilialPastor
+        ? 'Porcentaje superior asignado a cobertura pastoral de esta filial'
+        : 'Porcentaje superior asignado a cobertura pastoral de la Sede Central',
+      color: '#0B1136',
+      barClass: 'bg-[#0B1136]',
+      isSuperior: true,
+    },
+    {
+      key: 'lideresPastorales',
+      label: 'Líderes Pastorales y de Línea',
+      subtitle: 'Se reparte únicamente entre Líder de Línea y Líder Pastoral',
+      color: '#D97706',
+      barClass: 'bg-amber-600',
+    },
+    {
+      key: 'proyectosInfraestructura',
+      label: 'Proyectos y Ayuda Social',
+      subtitle: 'Proyectos de mejora, equipamiento y asistencia solidaria a familias',
+      color: '#2563EB',
+      barClass: 'bg-blue-600',
+    },
+    {
+      key: 'ahorroGeneral',
+      label: 'Ahorro General',
+      subtitle: 'Reserva estratégica y sostenibilidad del centro DDL',
+      color: '#475569',
+      barClass: 'bg-slate-600',
+    },
+    {
+      key: 'ayudaSocial',
+      label: 'Diezmo',
+      subtitle: 'Aporte ministerial de diezmo del Fondo General DDL',
+      color: '#059669',
+      barClass: 'bg-emerald-600',
+    },
+  ];
+}
 
 export const GeneralFundView: React.FC<GeneralFundViewProps> = ({
   leader,
@@ -89,6 +94,12 @@ export const GeneralFundView: React.FC<GeneralFundViewProps> = ({
   onSaveDistribution,
 }) => {
   const canViewFund = isExemptLeadershipLevel(leader.leadershipLevel);
+  const pastorBucketLabel =
+    leader.leadershipLevel === 'Pastor de Filial' ? 'Pastor de Filial' : 'Pastor General';
+  const distributionBuckets = useMemo(
+    () => getDistributionBuckets(leader.leadershipLevel),
+    [leader.leadershipLevel]
+  );
 
   const availableMonths = useMemo(() => {
     const set = new Set<string>(getRecentMonthKeys(6));
@@ -213,7 +224,7 @@ export const GeneralFundView: React.FC<GeneralFundViewProps> = ({
 
   // Calculated allocation per bucket
   const distributionRows = useMemo(() => {
-    return DISTRIBUTION_BUCKETS.map((meta) => {
+    return distributionBuckets.map((meta) => {
       const pct = Number(distribution[meta.key]) || 0;
       const allocatedAmount = Math.round(((totalAmount * pct) / 100) * 100) / 100;
       const dynamicSubtitle =
@@ -227,7 +238,7 @@ export const GeneralFundView: React.FC<GeneralFundViewProps> = ({
         allocatedAmount,
       };
     });
-  }, [distribution, totalAmount]);
+  }, [distributionBuckets, distribution, totalAmount]);
 
   // Donut chart segments (stroke-dasharray on SVG circle with r = 70, circumference = 439.822)
   const donutSegments = useMemo(() => {
@@ -411,7 +422,7 @@ export const GeneralFundView: React.FC<GeneralFundViewProps> = ({
               </h3>
               <p className="text-xs text-slate-500">
                 Los 5 rubros deben sumar exactamente 100%, manteniendo un porcentaje superior para{' '}
-                <strong>Pastor y Pastor de Filial</strong>.
+                <strong>{pastorBucketLabel}</strong>.
               </p>
             </div>
             <button
@@ -434,7 +445,7 @@ export const GeneralFundView: React.FC<GeneralFundViewProps> = ({
           )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-            {DISTRIBUTION_BUCKETS.map((bucket) => (
+            {distributionBuckets.map((bucket) => (
               <div key={bucket.key} className="space-y-1.5">
                 <label
                   htmlFor={`pct-${bucket.key}`}
@@ -539,7 +550,7 @@ export const GeneralFundView: React.FC<GeneralFundViewProps> = ({
 
         <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1.5">
           <div className="text-xs font-medium text-slate-500">
-            Pastor y Pastor de Filial ({distribution.pastorYFilial}%)
+            {pastorBucketLabel} ({distribution.pastorYFilial}%)
           </div>
           <div className="text-2xl sm:text-3xl font-bold font-mono tabular-nums text-[#0B1136]">
             {formatCurrency((totalAmount * distribution.pastorYFilial) / 100)}

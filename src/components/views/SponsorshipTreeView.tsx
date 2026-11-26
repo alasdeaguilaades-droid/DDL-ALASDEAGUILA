@@ -3,10 +3,12 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Clock,
   Copy,
   Edit3,
   Eye,
   EyeOff,
+  FlaskConical,
   GitFork,
   KeyRound,
   ListTree,
@@ -19,26 +21,34 @@ import {
 } from 'lucide-react';
 import {
   calculateProgressPct,
+  computeMemberMonthlyQualifiedLevel,
   formatLeadershipLevelLabel,
   formatMonthLabel,
+  formatRemainingCountdown,
   formatWeekLabel,
   getComplianceStatus,
+  getMemberTestOverrideRemainingMs,
   getMonthKeyFromWeekKey,
   isExemptLeadershipLevel,
-  LEADERSHIP_LEVELS,
+  isMemberTestOverrideConfigured,
   LeaderProfile,
   LeadershipLevel,
+  MEMBER_ASSIGNABLE_LEVELS,
   MonthClosure,
   NetworkMember,
   SponsorshipNode,
   WEEKLY_TARGETS,
   WeeklyProgress,
+  WorkEvidence,
 } from '../../types/ddl';
 
 interface SponsorshipTreeViewProps {
   leader: LeaderProfile;
   members: NetworkMember[];
   progressLogs: WeeklyProgress[];
+  evidences?: WorkEvidence[];
+  ownMemberRecord?: NetworkMember | null;
+  ownProgressLogs?: WeeklyProgress[];
   selectedWeek: string;
   closedMonths?: Map<string, MonthClosure>;
   onAddUnderSponsor: (sponsorMemberId: string) => void;
@@ -53,6 +63,7 @@ interface SponsorshipTreeViewProps {
   }) => Promise<void>;
   onGenerateInvite?: (member: NetworkMember) => Promise<string>;
   onOverrideMemberLevel?: (memberId: string, nextLevel: LeadershipLevel) => Promise<void>;
+  onFinishTestOverride?: (memberId: string) => Promise<void>;
 }
 
 type MapViewMode = 'tree' | 'outline';
@@ -61,6 +72,9 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
   leader,
   members,
   progressLogs,
+  evidences = [],
+  ownMemberRecord = null,
+  ownProgressLogs = [],
   selectedWeek,
   closedMonths,
   onAddUnderSponsor,
@@ -68,6 +82,7 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
   onQuickSaveProgress,
   onGenerateInvite,
   onOverrideMemberLevel,
+  onFinishTestOverride,
 }) => {
   const [viewMode, setViewMode] = useState<MapViewMode>('tree');
   const [searchQuery, setSearchQuery] = useState('');
@@ -79,11 +94,24 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
   const [generatingInvite, setGeneratingInvite] = useState(false);
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [overridingLevel, setOverridingLevel] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [isTreeFullscreen, setIsTreeFullscreen] = useState(false);
   const [treeZoom, setTreeZoom] = useState<number>(1);
   const enteredNativeFullscreenRef = useRef(false);
 
   const canPastoralOverride = isExemptLeadershipLevel(leader.leadershipLevel);
+
+  const hasActiveTests = useMemo(
+    () => members.some((m) => isMemberTestOverrideConfigured(m)),
+    [members]
+  );
+
+  useEffect(() => {
+    if (!hasActiveTests) return;
+    setNowMs(Date.now());
+    const id = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [hasActiveTests]);
 
   const exitTreeFullscreen = () => {
     setIsTreeFullscreen(false);
@@ -151,6 +179,66 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
     return map;
   }, [progressLogs, selectedWeek]);
 
+  const monthlyStandingByMemberId = useMemo(() => {
+    const map = new Map<string, { level: LeadershipLevel; totalPoints: number }>();
+    for (const m of members) {
+      map.set(
+        m.id,
+        computeMemberMonthlyQualifiedLevel({
+          member: m,
+          progressLogs,
+          evidences,
+          monthKey: selectedWeekMonth,
+        })
+      );
+    }
+    return map;
+  }, [members, progressLogs, evidences, selectedWeekMonth]);
+
+  const getDisplayedMemberStanding = (member: NetworkMember) => {
+    const monthly = monthlyStandingByMemberId.get(member.id) ?? {
+      level: member.leadershipLevel,
+      totalPoints: 0,
+    };
+    const isExempt = isExemptLeadershipLevel(member.leadershipLevel);
+    const isTestActive = isMemberTestOverrideConfigured(member);
+    const level: LeadershipLevel =
+      isExempt || isTestActive ? member.leadershipLevel : monthly.level;
+    return {
+      level,
+      monthlyLevel: monthly.level,
+      totalPoints: monthly.totalPoints,
+      isExempt,
+      isTestActive,
+    };
+  };
+
+  const ownRootDisplayedLevel = useMemo<LeadershipLevel>(() => {
+    if (isExemptLeadershipLevel(leader.leadershipLevel)) {
+      return leader.leadershipLevel;
+    }
+    if (ownMemberRecord) {
+      if (isMemberTestOverrideConfigured(ownMemberRecord)) {
+        return ownMemberRecord.leadershipLevel;
+      }
+      const combinedLogs = [...ownProgressLogs, ...progressLogs];
+      return computeMemberMonthlyQualifiedLevel({
+        member: ownMemberRecord,
+        progressLogs: combinedLogs,
+        evidences,
+        monthKey: selectedWeekMonth,
+      }).level;
+    }
+    return leader.leadershipLevel;
+  }, [
+    leader.leadershipLevel,
+    ownMemberRecord,
+    ownProgressLogs,
+    progressLogs,
+    evidences,
+    selectedWeekMonth,
+  ]);
+
   const lineStats = useMemo(() => {
     const map = new Map<string, number>();
     for (const m of members) {
@@ -217,9 +305,11 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
   const matchesSearch = (node: SponsorshipNode): boolean => {
     if (!searchQuery.trim()) return true;
     const q = searchQuery.toLowerCase();
+    const displayedLevel = getDisplayedMemberStanding(node.member).level;
     if (
       node.member.fullName.toLowerCase().includes(q) ||
-      node.member.leadershipLevel.toLowerCase().includes(q) ||
+      displayedLevel.toLowerCase().includes(q) ||
+      formatLeadershipLevelLabel(displayedLevel).toLowerCase().includes(q) ||
       node.member.lineName.toLowerCase().includes(q)
     ) {
       return true;
@@ -229,7 +319,7 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
 
   const visibleRoots = useMemo(
     () => treeRoots.filter(matchesSearch),
-    [treeRoots, searchQuery]
+    [treeRoots, searchQuery, monthlyStandingByMemberId]
   );
 
   const selectedMember = useMemo(
@@ -237,6 +327,9 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
     [members, selectedMemberId]
   );
 
+  const selectedStanding = selectedMember
+    ? getDisplayedMemberStanding(selectedMember)
+    : null;
   const selectedLog = selectedMember ? progressMap.get(selectedMember.id) : undefined;
 
   const toggleCollapse = (id: string) => {
@@ -307,6 +400,7 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
     const isCollapsed = collapsedIds.has(node.member.id);
     const isSelected = selectedMemberId === node.member.id;
     const st = getComplianceStatus(node.completionPct);
+    const standing = getDisplayedMemberStanding(node.member);
 
     return (
       <div key={node.member.id} className="select-none">
@@ -345,7 +439,10 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
                 {node.member.fullName}
               </div>
               <div className="text-xs text-slate-500 truncate">
-                {formatLeadershipLevelLabel(node.member.leadershipLevel)} · {node.member.lineName} · Gen{' '}
+                <span className="font-medium text-slate-700">
+                  {formatLeadershipLevelLabel(standing.level)}
+                </span>
+                {standing.isTestActive ? ' (Prueba)' : ''} · {node.member.lineName} · Gen{' '}
                 <span className="font-mono tabular-nums">{node.depth}</span> · Red:{' '}
                 <span className="font-mono tabular-nums">{node.totalDownline}</span>
                 {node.member.linkedUid ? ' · Vinculado' : ''}
@@ -407,6 +504,7 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
     const isCollapsed = collapsedIds.has(node.member.id);
     const isSelected = selectedMemberId === node.member.id;
     const st = getComplianceStatus(node.completionPct);
+    const standing = getDisplayedMemberStanding(node.member);
 
     return (
       <div className="flex flex-col items-center">
@@ -423,7 +521,10 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
             {node.member.fullName}
           </div>
           <div className="text-xs text-slate-500 truncate mt-0.5">
-            {formatLeadershipLevelLabel(node.member.leadershipLevel)} · {node.member.lineName}
+            <span className="font-medium text-slate-700">
+              {formatLeadershipLevelLabel(standing.level)}
+            </span>
+            {standing.isTestActive ? ' (Prueba)' : ''} · {node.member.lineName}
             {node.member.linkedUid ? ' · Vinculado' : ''}
           </div>
           <div className="mt-2 pt-2 border-t border-slate-100 flex items-center justify-between text-xs">
@@ -613,7 +714,7 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
         </div>
         <div className="text-base font-bold truncate">{leader.displayName}</div>
         <div className="text-xs text-slate-300">
-          {formatLeadershipLevelLabel(leader.leadershipLevel)} · Red:{' '}
+          {formatLeadershipLevelLabel(ownRootDisplayedLevel)} · Red:{' '}
           <span className="font-mono tabular-nums">{members.length}</span>
         </div>
         <button
@@ -785,7 +886,7 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
                   </div>
                   <div className="text-lg font-bold mt-0.5">{leader.displayName}</div>
                   <div className="text-xs text-slate-300">
-                    {formatLeadershipLevelLabel(leader.leadershipLevel)} · Total en red:{' '}
+                    {formatLeadershipLevelLabel(ownRootDisplayedLevel)} · Total en red:{' '}
                     <span className="font-mono tabular-nums">{members.length}</span>
                   </div>
                 </div>
@@ -862,10 +963,20 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
                   <h3 className="text-base font-bold text-slate-900 truncate">
                     {selectedMember.fullName}
                   </h3>
-                  <div className="text-xs text-slate-500 mt-0.5">
-                    {formatLeadershipLevelLabel(selectedMember.leadershipLevel)} · {selectedMember.lineName}
+                  <div className="text-xs text-slate-600 mt-0.5">
+                    <span className="font-semibold text-slate-800">
+                      {formatLeadershipLevelLabel(selectedStanding?.level ?? selectedMember.leadershipLevel)}
+                    </span>
+                    {selectedStanding?.isTestActive ? ' (Prueba)' : ''} · {selectedMember.lineName}
                   </div>
-                  <div className="text-xs text-slate-400 font-mono mt-1">
+                  <div className="text-xs text-slate-500 font-mono mt-1">
+                    Mes ({formatMonthLabel(selectedWeekMonth)}):{' '}
+                    {selectedStanding?.totalPoints ?? 0} pts
+                    {selectedStanding?.isTestActive
+                      ? ` · Según progreso: ${formatLeadershipLevelLabel(selectedStanding.monthlyLevel)}`
+                      : ''}
+                  </div>
+                  <div className="text-xs text-slate-400 font-mono mt-0.5">
                     Ingreso: {selectedMember.joinedDate}
                     {selectedMember.linkedUid ? ' · Cuenta vinculada' : ''}
                   </div>
@@ -955,22 +1066,31 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
                 </div>
               )}
 
-              {/* Pastoral Level Override */}
+              {/* Pastoral Level Override (Test Mode: 1, 3, or 5 min) */}
               {canPastoralOverride && onOverrideMemberLevel && (
-                <div className="pb-3 border-b border-slate-200 space-y-1.5">
-                  <label
-                    htmlFor="inspector-pastoral-level"
-                    className="block text-xs font-medium text-slate-700"
-                  >
-                    Ajuste Pastoral de Nivel DDL
-                  </label>
+                <div className="pb-3 border-b border-slate-200 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="inspector-pastoral-level"
+                      className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700"
+                    >
+                      <FlaskConical className="w-3.5 h-3.5 text-[#0B1136]" />
+                      Ajuste Pastoral de Nivel DDL (Pruebas)
+                    </label>
+                  </div>
+                  <p className="text-[11px] text-slate-500 leading-snug">
+                    Solo para pruebas (1, 3 o 5 min). Al finalizar volverá al nivel según su
+                    progreso del mes.
+                  </p>
                   <select
                     id="inspector-pastoral-level"
                     disabled={overridingLevel}
-                    value={selectedMember.leadershipLevel}
+                    value={selectedStanding?.level ?? selectedMember.leadershipLevel}
                     onChange={async (e) => {
                       const nextLvl = e.target.value as LeadershipLevel;
-                      if (nextLvl === selectedMember.leadershipLevel) return;
+                      const currentDisplayed =
+                        selectedStanding?.level ?? selectedMember.leadershipLevel;
+                      if (nextLvl === currentDisplayed) return;
                       setOverridingLevel(true);
                       try {
                         await onOverrideMemberLevel(selectedMember.id, nextLvl);
@@ -980,12 +1100,41 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
                     }}
                     className="w-full px-3 py-1.5 text-xs font-medium border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-700 disabled:opacity-60"
                   >
-                    {LEADERSHIP_LEVELS.map((lvl) => (
+                    {MEMBER_ASSIGNABLE_LEVELS.map((lvl) => (
                       <option key={lvl} value={lvl}>
                         {formatLeadershipLevelLabel(lvl)}
                       </option>
                     ))}
                   </select>
+
+                  {isMemberTestOverrideConfigured(selectedMember) && (
+                    <div className="p-2 rounded-lg border border-blue-200 bg-blue-50 text-[11px] text-blue-950 flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1 font-mono font-semibold">
+                        <Clock className="w-3 h-3 text-[#0B1136]" />
+                        Prueba:{' '}
+                        {formatRemainingCountdown(
+                          getMemberTestOverrideRemainingMs(selectedMember, nowMs)
+                        )}
+                      </span>
+                      {onFinishTestOverride && (
+                        <button
+                          type="button"
+                          disabled={overridingLevel}
+                          onClick={async () => {
+                            setOverridingLevel(true);
+                            try {
+                              await onFinishTestOverride(selectedMember.id);
+                            } finally {
+                              setOverridingLevel(false);
+                            }
+                          }}
+                          className="font-semibold text-[#0B1136] hover:underline disabled:opacity-50 cursor-pointer"
+                        >
+                          Finalizar ahora
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1225,9 +1374,12 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
                     <div className="text-sm font-bold text-slate-900 truncate">
                       {selectedMember.fullName}
                     </div>
-                    <div className="text-xs text-slate-500 truncate">
-                      {formatLeadershipLevelLabel(selectedMember.leadershipLevel)} ·{' '}
-                      {selectedMember.lineName}
+                    <div className="text-xs text-slate-600 truncate">
+                      {formatLeadershipLevelLabel(selectedStanding?.level ?? selectedMember.leadershipLevel)}
+                      {selectedStanding?.isTestActive ? ' (Prueba)' : ''} · {selectedMember.lineName}
+                    </div>
+                    <div className="text-[11px] text-slate-400 font-mono truncate">
+                      Progreso {formatMonthLabel(selectedWeekMonth)}: {selectedStanding?.totalPoints ?? 0} pts
                     </div>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">

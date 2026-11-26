@@ -3,8 +3,8 @@ import { Check, Copy, KeyRound, X } from 'lucide-react';
 import {
   formatLeadershipLevelLabel,
   getTodayDateStr,
-  LEADERSHIP_LEVELS,
   LeadershipLevel,
+  MEMBER_ASSIGNABLE_LEVELS,
   MEMBER_STATUSES,
   MemberStatus,
   NetworkMember,
@@ -19,6 +19,7 @@ interface MemberModalProps {
   currentLeaderUid: string;
   leaderDisplayName: string;
   isPastoralRole?: boolean;
+  memberInvitePrefix?: string;
   onClose: () => void;
   onSave: (data: {
     fullName: string;
@@ -57,6 +58,7 @@ export const MemberModal: React.FC<MemberModalProps> = ({
   currentLeaderUid,
   leaderDisplayName,
   isPastoralRole = false,
+  memberInvitePrefix = 'DDL',
   onClose,
   onSave,
   onGenerateInvite,
@@ -259,7 +261,7 @@ export const MemberModal: React.FC<MemberModalProps> = ({
                   onChange={(e) => setLeadershipLevel(e.target.value as LeadershipLevel)}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-700"
                 >
-                  {LEADERSHIP_LEVELS.map((lvl) => (
+                  {MEMBER_ASSIGNABLE_LEVELS.map((lvl) => (
                     <option key={lvl} value={lvl}>
                       {formatLeadershipLevelLabel(lvl)}
                     </option>
@@ -455,8 +457,9 @@ export const MemberModal: React.FC<MemberModalProps> = ({
                   className="mt-0.5 w-4 h-4 accent-[#0B1136]"
                 />
                 <span>
-                  Generar código de invitación automáticamente para que este miembro pueda vincular
-                  su cuenta sin duplicarse al registrarse.
+                  Generar código de invitación automáticamente (formato{' '}
+                  <span className="font-mono font-semibold">{memberInvitePrefix}-XXXXXX</span>) para
+                  que este miembro pueda vincular su cuenta sin duplicarse al registrarse.
                 </span>
               </label>
             )}

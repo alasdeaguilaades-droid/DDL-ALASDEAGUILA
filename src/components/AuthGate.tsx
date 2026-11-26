@@ -3,10 +3,13 @@ import { User, signInWithPopup, signOut } from 'firebase/auth';
 import { ArrowRight, Check, KeyRound, Lock, LogOut, ShieldCheck, X } from 'lucide-react';
 import { auth, googleProvider } from '../firebase/config';
 import {
+  claimBranchInvitationAndRegisterPastor,
   claimInvitationAndRegisterLeader,
+  lookupBranchInvitationByCode,
   lookupInvitationByCode,
 } from '../firebase/ddlService';
 import {
+  BranchInvitation,
   Invitation,
   LeaderProfile,
   LeadershipLevel,
@@ -22,6 +25,13 @@ interface AuthGateProps {
 
 type AuthTab = 'login' | 'register';
 
+function isAnyValidInviteFormat(code: string): boolean {
+  return (
+    VALIDATION_LIMITS.INVITE_CODE_REGEX.test(code) ||
+    VALIDATION_LIMITS.BRANCH_INVITE_CODE_REGEX.test(code)
+  );
+}
+
 export const AuthGate: React.FC<AuthGateProps> = ({
   firebaseUser,
   authLoading,
@@ -32,28 +42,60 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  // Registration form state (invitation-only, always starts as Oyente)
+  // Registration form state (invitation-only)
   const [displayName, setDisplayName] = useState(firebaseUser?.displayName || '');
   const [branch, setBranch] = useState('');
   const [phone, setPhone] = useState('');
   const [ministryGoal, setMinistryGoal] = useState('');
   const [inviteCodeInput, setInviteCodeInput] = useState('');
   const [verifiedInvite, setVerifiedInvite] = useState<Invitation | null>(null);
+  const [verifiedBranchInvite, setVerifiedBranchInvite] = useState<BranchInvitation | null>(null);
   const [checkingInvite, setCheckingInvite] = useState(false);
   const [inviteError, setInviteError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
+  const hasVerifiedCode = Boolean(verifiedInvite || verifiedBranchInvite);
+
   const verifyInviteCode = async (rawCode: string) => {
     const normalized = rawCode.trim().toUpperCase();
     setInviteError(null);
-    if (!VALIDATION_LIMITS.INVITE_CODE_REGEX.test(normalized)) {
-      setInviteError('Formato inválido. El código debe tener la forma DDL-XXXXXX.');
+    if (!isAnyValidInviteFormat(normalized)) {
+      setInviteError(
+        'Formato inválido. Usa DDL-XXXXXX, el código de tu filial (ej. F01-XXXXXX) o FIL-XXXXXX para Pastor de Filial.'
+      );
       return;
     }
 
     setCheckingInvite(true);
     try {
+      if (VALIDATION_LIMITS.BRANCH_INVITE_CODE_REGEX.test(normalized)) {
+        const bInv = await lookupBranchInvitationByCode(normalized);
+        if (!bInv) {
+          setInviteError('No se encontró ninguna filial asociada a ese código FIL.');
+          return;
+        }
+        if (bInv.claimedByUid) {
+          setInviteError('Este código de Pastor de Filial ya fue utilizado para vincular otra cuenta.');
+          return;
+        }
+        if (firebaseUser && bInv.generalPastorUid === firebaseUser.uid) {
+          setInviteError(
+            'Este código pertenece a una filial administrada desde tu propia cuenta de Pastor General.'
+          );
+          return;
+        }
+
+        setVerifiedBranchInvite(bInv);
+        setVerifiedInvite(null);
+        setInviteCodeInput(bInv.code);
+        if (!displayName.trim() || displayName.trim() === (firebaseUser?.displayName || '').trim()) {
+          setDisplayName(bInv.pastorName);
+        }
+        setBranch(bInv.branchName);
+        return;
+      }
+
       const inv = await lookupInvitationByCode(normalized);
       if (!inv) {
         setInviteError('No se encontró ningún registro con ese código de invitación.');
@@ -69,11 +111,12 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       }
 
       setVerifiedInvite(inv);
+      setVerifiedBranchInvite(null);
       setInviteCodeInput(inv.code);
       if (!displayName.trim() || displayName.trim() === (firebaseUser?.displayName || '').trim()) {
         setDisplayName(inv.memberName);
       }
-      if (!branch.trim()) {
+      if (inv.branchId || !branch.trim()) {
         setBranch(inv.branch);
       }
     } catch (err) {
@@ -90,10 +133,10 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     if (
       firebaseUser &&
       needsProfile &&
-      !verifiedInvite &&
+      !hasVerifiedCode &&
       !checkingInvite &&
       !inviteError &&
-      VALIDATION_LIMITS.INVITE_CODE_REGEX.test(inviteCodeInput.trim().toUpperCase())
+      isAnyValidInviteFormat(inviteCodeInput.trim().toUpperCase())
     ) {
       void verifyInviteCode(inviteCodeInput);
     }
@@ -104,9 +147,9 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     setAuthError(null);
     if (activeTab === 'register') {
       const normalized = inviteCodeInput.trim().toUpperCase();
-      if (!VALIDATION_LIMITS.INVITE_CODE_REGEX.test(normalized)) {
+      if (!isAnyValidInviteFormat(normalized)) {
         setAuthError(
-          'Para registrarte debes ingresar primero un código de invitación válido (formato DDL-XXXXXX).'
+          'Para registrarte debes ingresar primero un código válido (DDL-XXXXXX, F01-XXXXXX o FIL-XXXXXX).'
         );
         return;
       }
@@ -130,6 +173,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
   const handleClearInvite = () => {
     setVerifiedInvite(null);
+    setVerifiedBranchInvite(null);
     setInviteCodeInput('');
     setInviteError(null);
   };
@@ -139,9 +183,9 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     if (!firebaseUser) return;
     setFormError(null);
 
-    if (!verifiedInvite) {
+    if (!verifiedInvite && !verifiedBranchInvite) {
       setFormError(
-        'El código de invitación es obligatorio. Solicita un código DDL-XXXXXX a tu discipulador o pastor.'
+        'El código de invitación es obligatorio. Solicita un código a tu discipulador o pastor.'
       );
       return;
     }
@@ -157,7 +201,6 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       return;
     }
 
-    const initialLevel: LeadershipLevel = 'Oyente';
     setSubmitting(true);
     try {
       const nowPlaceholder = {
@@ -165,6 +208,38 @@ export const AuthGate: React.FC<AuthGateProps> = ({
         nanoseconds: 0,
       } as LeaderProfile['createdAt'];
 
+      if (verifiedBranchInvite) {
+        const linked = await claimBranchInvitationAndRegisterPastor({
+          uid: firebaseUser.uid,
+          displayName: trimmedName,
+          branch: trimmedBranch,
+          ministryGoal: ministryGoal.trim(),
+          photoURL: firebaseUser.photoURL || '',
+          email: firebaseUser.email || '',
+          phone: phone.trim(),
+          invitationCode: verifiedBranchInvite.code,
+        });
+
+        onProfileCreated({
+          uid: firebaseUser.uid,
+          displayName: trimmedName,
+          leadershipLevel: 'Pastor de Filial',
+          branch: linked.branch,
+          ministryGoal: ministryGoal.trim(),
+          photoURL: firebaseUser.photoURL || '',
+          uplineUids: [],
+          branchId: linked.branchId,
+          branchCodePrefix: linked.branchCodePrefix,
+          generalPastorUid: linked.generalPastorUid,
+          branchInviteCode: linked.branchInviteCode,
+          createdAt: nowPlaceholder,
+          updatedAt: nowPlaceholder,
+        });
+        return;
+      }
+
+      if (!verifiedInvite) return;
+      const initialLevel: LeadershipLevel = 'Oyente';
       const linked = await claimInvitationAndRegisterLeader({
         uid: firebaseUser.uid,
         displayName: trimmedName,
@@ -180,12 +255,15 @@ export const AuthGate: React.FC<AuthGateProps> = ({
         uid: firebaseUser.uid,
         displayName: trimmedName,
         leadershipLevel: initialLevel,
-        branch: trimmedBranch,
+        branch: linked.branch,
         ministryGoal: ministryGoal.trim(),
         photoURL: firebaseUser.photoURL || '',
         sponsorLeaderUid: linked.sponsorLeaderUid,
         linkedMemberId: linked.linkedMemberId,
         uplineUids: linked.uplineUids,
+        ...(linked.branchId ? { branchId: linked.branchId } : {}),
+        ...(linked.branchCodePrefix ? { branchCodePrefix: linked.branchCodePrefix } : {}),
+        ...(linked.generalPastorUid ? { generalPastorUid: linked.generalPastorUid } : {}),
         createdAt: nowPlaceholder,
         updatedAt: nowPlaceholder,
       });
@@ -212,6 +290,8 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
   // Step 2: Mandatory Invitation-Only Registration for New Accounts
   if (firebaseUser && needsProfile) {
+    const isLockedBranchField = Boolean(verifiedBranchInvite || verifiedInvite?.branchId);
+
     return (
       <div className="min-h-screen bg-slate-50 flex flex-col lg:flex-row">
         <aside className="lg:w-[400px] xl:w-[440px] bg-[#0B1136] text-white p-8 lg:p-10 flex flex-col justify-between shrink-0">
@@ -232,9 +312,9 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 Registro exclusivo con invitación
               </h1>
               <p className="text-sm text-slate-300 leading-relaxed">
-                Para ingresar por primera vez debes validar el código de invitación entregado por tu
-                discipulador o pastor. Todo nuevo miembro inicia en nivel{' '}
-                <strong className="text-white">Oyente</strong>.
+                Para ingresar por primera vez debes validar el código entregado por tu discipulador
+                o pastor (o tu código <strong className="font-mono text-white">FIL-XXXXXX</strong>{' '}
+                si fuiste asignado como Pastor de Filial).
               </p>
             </div>
           </div>
@@ -248,6 +328,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
               type="button"
               onClick={() => {
                 setVerifiedInvite(null);
+                setVerifiedBranchInvite(null);
                 setInviteError(null);
                 void signOut(auth);
               }}
@@ -270,8 +351,8 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                   Registro Obligatorio por Código de Invitación
                 </h2>
                 <p className="text-sm text-slate-500 mt-1">
-                  Nadie puede registrarse sin un código de invitación válido emitido por un líder o
-                  pastor de la red.
+                  Nadie puede registrarse sin un código válido emitido desde la Sede Central o una
+                  Filial autorizada.
                 </p>
               </div>
               <button
@@ -296,7 +377,31 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 <span>1. Código de Invitación (Obligatorio)</span>
               </div>
 
-              {verifiedInvite ? (
+              {verifiedBranchInvite ? (
+                <div className="p-3.5 rounded-lg border border-emerald-200 bg-emerald-50/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-0.5 text-xs">
+                    <div className="font-semibold text-emerald-900 flex items-center gap-1.5">
+                      <Check className="w-4 h-4 shrink-0" />
+                      Código {verifiedBranchInvite.code} verificado · Pastor de Filial
+                    </div>
+                    <div className="text-emerald-800">
+                      Filial asignada: <strong>{verifiedBranchInvite.branchName}</strong> · Prefijo
+                      exclusivo para tu filial:{' '}
+                      <span className="font-mono font-semibold">
+                        {verifiedBranchInvite.branchCodePrefix}-XXXXXX
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleClearInvite}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-emerald-900 border border-emerald-300 rounded-md hover:bg-emerald-100 self-start sm:self-auto shrink-0 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    Cambiar código
+                  </button>
+                </div>
+              ) : verifiedInvite ? (
                 <div className="p-3.5 rounded-lg border border-emerald-200 bg-emerald-50/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="space-y-0.5 text-xs">
                     <div className="font-semibold text-emerald-900 flex items-center gap-1.5">
@@ -305,7 +410,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                     </div>
                     <div className="text-emerald-800">
                       Discipulador: {verifiedInvite.issuerName} · Línea: {verifiedInvite.lineName} ·{' '}
-                      Filial: {verifiedInvite.branch}
+                      Iglesia/Filial: {verifiedInvite.branch}
                     </div>
                   </div>
                   <button
@@ -322,21 +427,21 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                   <div className="p-3 rounded-lg border border-amber-200 bg-amber-50 text-xs text-amber-950 flex items-start gap-2">
                     <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
                     <span>
-                      Esta cuenta aún no está registrada en DDL Alas de Águila AD. Ingresa y valida
-                      tu código <strong className="font-mono">DDL-XXXXXX</strong> para habilitar tu
-                      registro como <strong>Oyente</strong>.
+                      Ingresa y valida tu código <strong className="font-mono">DDL-XXXXXX</strong>{' '}
+                      (Sede Central), <strong className="font-mono">F01-XXXXXX</strong> (miembro de
+                      filial) o <strong className="font-mono">FIL-XXXXXX</strong> (Pastor de Filial).
                     </span>
                   </div>
                   <div className="flex flex-col sm:flex-row gap-2">
                     <input
                       type="text"
-                      maxLength={10}
+                      maxLength={12}
                       value={inviteCodeInput}
                       onChange={(e) => {
                         setInviteCodeInput(e.target.value.toUpperCase());
                         if (inviteError) setInviteError(null);
                       }}
-                      placeholder="Ej. DDL-7X4M92"
+                      placeholder="Ej. DDL-7X4M92 o FIL-8K2P9Q"
                       className="flex-1 px-3.5 py-2.5 text-sm font-mono uppercase border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
                     />
                     <button
@@ -362,7 +467,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                   id="reg-name"
                   type="text"
                   required
-                  disabled={!verifiedInvite}
+                  disabled={!hasVerifiedCode}
                   maxLength={VALIDATION_LIMITS.DISPLAY_NAME_MAX}
                   value={displayName}
                   onChange={(e) => setDisplayName(e.target.value)}
@@ -379,7 +484,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                   id="reg-branch"
                   type="text"
                   required
-                  disabled={!verifiedInvite}
+                  disabled={!hasVerifiedCode || isLockedBranchField}
                   maxLength={VALIDATION_LIMITS.BRANCH_MAX}
                   value={branch}
                   onChange={(e) => setBranch(e.target.value)}
@@ -389,16 +494,33 @@ export const AuthGate: React.FC<AuthGateProps> = ({
               </div>
             </div>
 
-            {/* Fixed Initial Level: Oyente */}
+            {/* Assigned Level Notice */}
             <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50 space-y-1">
               <div className="flex items-center justify-between gap-2 text-sm">
-                <span className="font-medium text-slate-700">Nivel inicial de registro</span>
-                <span className="font-semibold text-[#0B1136]">Oyente</span>
+                <span className="font-medium text-slate-700">
+                  {verifiedBranchInvite ? 'Cargo asignado en filial' : 'Nivel inicial de registro'}
+                </span>
+                <span className="font-semibold text-[#0B1136]">
+                  {verifiedBranchInvite ? 'Pastor de Filial' : 'Oyente'}
+                </span>
               </div>
               <p className="text-xs text-slate-500">
-                Todo nuevo miembro que se registra en la plataforma inicia con el nivel{' '}
-                <strong>Oyente</strong> y avanza mediante su calificación mensual o ajuste
-                pastoral.
+                {verifiedBranchInvite ? (
+                  <>
+                    Tendrás tu propio espacio independiente para administrar tu filial, emitir
+                    códigos exclusivos{' '}
+                    <span className="font-mono font-semibold">
+                      {verifiedBranchInvite.branchCodePrefix}-XXXXXX
+                    </span>{' '}
+                    y gestionar tu Fondo General DDL propio.
+                  </>
+                ) : (
+                  <>
+                    Todo nuevo miembro que se registra en la plataforma inicia con el nivel{' '}
+                    <strong>Oyente</strong> y avanza mediante su calificación mensual o ajuste
+                    pastoral.
+                  </>
+                )}
               </p>
             </div>
 
@@ -410,7 +532,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 <input
                   id="reg-phone"
                   type="tel"
-                  disabled={!verifiedInvite}
+                  disabled={!hasVerifiedCode}
                   maxLength={VALIDATION_LIMITS.PHONE_MAX}
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
@@ -426,7 +548,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 <input
                   id="reg-goal"
                   type="text"
-                  disabled={!verifiedInvite}
+                  disabled={!hasVerifiedCode}
                   maxLength={VALIDATION_LIMITS.MINISTRY_GOAL_MAX}
                   value={ministryGoal}
                   onChange={(e) => setMinistryGoal(e.target.value)}
@@ -439,10 +561,14 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             <div className="pt-2 flex items-center justify-end gap-3 border-t border-slate-200">
               <button
                 type="submit"
-                disabled={submitting || !verifiedInvite}
+                disabled={submitting || !hasVerifiedCode}
                 className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#0B1136] text-white text-sm font-semibold rounded-lg hover:bg-blue-950 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
               >
-                {submitting ? 'Registrando...' : 'Completar Registro como Oyente'}
+                {submitting
+                  ? 'Registrando...'
+                  : verifiedBranchInvite
+                    ? 'Registrarme como Pastor de Filial'
+                    : 'Completar Registro como Oyente'}
                 <ArrowRight className="w-4 h-4" />
               </button>
             </div>
@@ -560,8 +686,10 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 <p className="font-medium text-slate-700">Acceso exclusivo por invitación</p>
                 <p className="leading-relaxed">
                   Si aún no tienes cuenta, selecciona la pestaña{' '}
-                  <strong>Registrarme (Invitación)</strong> e ingresa el código{' '}
-                  <span className="font-mono">DDL-XXXXXX</span> de tu discipulador.
+                  <strong>Registrarme (Invitación)</strong> e ingresa tu código{' '}
+                  <span className="font-mono">DDL-XXXXXX</span>, de filial (
+                  <span className="font-mono">F01-XXXXXX</span>) o{' '}
+                  <span className="font-mono">FIL-XXXXXX</span>.
                 </p>
               </div>
             </div>
@@ -577,13 +705,13 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 <input
                   id="login-invite-code"
                   type="text"
-                  maxLength={10}
+                  maxLength={12}
                   value={inviteCodeInput}
                   onChange={(e) => {
                     setInviteCodeInput(e.target.value.toUpperCase());
                     if (authError) setAuthError(null);
                   }}
-                  placeholder="Ej. DDL-7X4M92"
+                  placeholder="Ej. DDL-7X4M92 o FIL-8K2P9Q"
                   className="w-full px-3.5 py-2.5 text-sm font-mono uppercase border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
                 />
               </div>
@@ -599,10 +727,11 @@ export const AuthGate: React.FC<AuthGateProps> = ({
               </button>
 
               <div className="border-t border-slate-200 pt-4 space-y-1.5 text-xs text-slate-500">
-                <p className="font-medium text-slate-700">Ingreso como Oyente</p>
+                <p className="font-medium text-slate-700">Registro por invitación o Filial</p>
                 <p className="leading-relaxed">
-                  Nadie puede registrarse sin código de invitación. Todo nuevo miembro ingresa con
-                  el nivel <strong>Oyente</strong>.
+                  Los nuevos miembros ingresan como <strong>Oyente</strong> con el código de su
+                  líder; los pastores asignados de filial ingresan con su código{' '}
+                  <span className="font-mono">FIL-XXXXXX</span>.
                 </p>
               </div>
             </div>

@@ -12,6 +12,7 @@ import {
   LeaderProfile,
   LeadershipLevel,
   NetworkMember,
+  resolveMemberEffectiveLevelForMonth,
   OfferingRecord,
   WeeklyProgress,
   WorkEvidence,
@@ -86,8 +87,20 @@ export function buildWorkReportPayload(params: {
     structureLevelCounts.set(lvl, 0);
   }
 
-  for (const m of members) {
-    const finalLevel = levelOverrides?.get(m.id) ?? m.leadershipLevel;
+  const effectiveMembers =
+    pastorLevel === 'Pastor'
+      ? members.filter((m) => m.leadershipLevel !== 'Pastor de Filial')
+      : members;
+
+  for (const m of effectiveMembers) {
+    const finalLevel =
+      levelOverrides?.get(m.id) ??
+      resolveMemberEffectiveLevelForMonth({
+        member: m,
+        progressLogs,
+        evidences,
+        monthKey,
+      }).level;
     resolvedLevels.set(m.id, finalLevel);
     structureLevelCounts.set(finalLevel, (structureLevelCounts.get(finalLevel) || 0) + 1);
     if (m.status !== 'Inactivo') {
@@ -112,7 +125,7 @@ export function buildWorkReportPayload(params: {
 
   const memberDetails: WorkReportMemberDetail[] = [];
 
-  for (const m of members) {
+  for (const m of effectiveMembers) {
     if (m.status === 'Activo') activeMembersCount += 1;
     else if (m.status === 'En Seguimiento') trackingMembersCount += 1;
     else inactiveMembersCount += 1;
@@ -270,9 +283,12 @@ export function buildWorkReportPayload(params: {
     count: structureLevelCounts.get(level) || 0,
   }));
 
+  const pastoralBucketLabel =
+    pastorLevel === 'Pastor de Filial' ? 'Pastor de Filial' : 'Pastor General';
+
   const fundBuckets: WorkReportFundBucket[] = [
     {
-      label: 'Pastor y Pastor de Filial',
+      label: pastoralBucketLabel,
       pct: Number(fundDistribution.pastorYFilial) || 0,
       amount:
         Math.round(
@@ -358,7 +374,7 @@ export function buildWorkReportPayload(params: {
     monthKey,
     monthClosed,
     structureSummary: {
-      totalMembers: members.length,
+      totalMembers: effectiveMembers.length,
       activeMembers: activeMembersCount,
       trackingMembers: trackingMembersCount,
       inactiveMembers: inactiveMembersCount,

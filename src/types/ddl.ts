@@ -12,6 +12,14 @@ export const LEADERSHIP_LEVELS = [
 
 export type LeadershipLevel = (typeof LEADERSHIP_LEVELS)[number];
 
+export const MEMBER_ASSIGNABLE_LEVELS: readonly LeadershipLevel[] = [
+  'Oyente',
+  'Miembro',
+  'Discípulo',
+  'Líder de Línea',
+  'Líder Pastoral',
+];
+
 export const MEMBER_STATUSES = ['Activo', 'En Seguimiento', 'Inactivo'] as const;
 export type MemberStatus = (typeof MEMBER_STATUSES)[number];
 
@@ -36,7 +44,9 @@ export type OfferingCategory = (typeof OFFERING_CATEGORIES)[number];
 // Blueprint-synchronized validation constants
 export const VALIDATION_LIMITS = {
   ID_REGEX: /^[a-zA-Z0-9_-]+$/,
-  INVITE_CODE_REGEX: /^DDL-[A-Z0-9]{6}$/,
+  INVITE_CODE_REGEX: /^(DDL|F[0-9][A-Z0-9])-[A-Z0-9]{6}$/,
+  BRANCH_INVITE_CODE_REGEX: /^FIL-[A-Z0-9]{6}$/,
+  BRANCH_CODE_PREFIX_REGEX: /^F[0-9][A-Z0-9]$/,
   DATE_REGEX: /^\d{4}-\d{2}-\d{2}$/,
   WEEK_REGEX: /^\d{4}-W\d{2}$/,
   DISPLAY_NAME_MIN: 2,
@@ -50,6 +60,8 @@ export const VALIDATION_LIMITS = {
   LINE_NAME_MIN: 2,
   LINE_NAME_MAX: 80,
   NOTES_MAX: 500,
+  FILIAL_ZONE_MAX: 120,
+  FILIAL_NOTES_MAX: 400,
   OFFERING_NOTES_MAX: 300,
   OFFERING_AMOUNT_MAX: 10000000,
   TOPIC_MAX: 160,
@@ -57,6 +69,10 @@ export const VALIDATION_LIMITS = {
   EVIDENCE_TITLE_MAX: 120,
   EVIDENCE_DESC_MAX: 500,
   IMAGE_DATA_URL_MAX: 450000,
+  NOTIFICATION_TITLE_MIN: 2,
+  NOTIFICATION_TITLE_MAX: 120,
+  NOTIFICATION_MESSAGE_MIN: 2,
+  NOTIFICATION_MESSAGE_MAX: 800,
 } as const;
 
 export interface LeaderProfile {
@@ -69,6 +85,10 @@ export interface LeaderProfile {
   sponsorLeaderUid?: string;
   linkedMemberId?: string;
   uplineUids?: string[];
+  branchId?: string;
+  branchCodePrefix?: string;
+  generalPastorUid?: string;
+  branchInviteCode?: string;
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }
@@ -79,6 +99,9 @@ export interface LeaderPrivateContact {
   phone: string;
   updatedAt: Timestamp;
 }
+
+export const PASTORAL_TEST_OVERRIDE_DURATIONS = [1, 3, 5] as const;
+export type PastoralTestOverrideDuration = (typeof PASTORAL_TEST_OVERRIDE_DURATIONS)[number];
 
 export interface NetworkMember {
   id: string;
@@ -94,6 +117,11 @@ export interface NetworkMember {
   linkedUid?: string;
   inviteCode?: string;
   uplineUids?: string[];
+  levelOverrideDurationMin?: 0 | PastoralTestOverrideDuration;
+  levelOverrideStartedAt?: Timestamp;
+  levelOverrideExpiresAtMs?: number;
+  branchId?: string;
+  generalPastorUid?: string;
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }
@@ -110,6 +138,8 @@ export interface WeeklyProgress {
   reunionSocialDone: boolean;
   memberUid?: string;
   uplineUids?: string[];
+  branchId?: string;
+  generalPastorUid?: string;
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }
@@ -125,6 +155,8 @@ export interface WorkEvidence {
   description: string;
   imageDataUrl: string;
   uplineUids?: string[];
+  branchId?: string;
+  generalPastorUid?: string;
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }
@@ -139,6 +171,40 @@ export interface Invitation {
   lineName: string;
   leadershipLevel: LeadershipLevel;
   branch: string;
+  claimedByUid: string;
+  branchId?: string;
+  branchCodePrefix?: string;
+  generalPastorUid?: string;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export type FilialStatus = 'Pendiente' | 'Activa' | 'Inactiva';
+
+export interface FilialBranch {
+  id: string;
+  generalPastorUid: string;
+  generalPastorName: string;
+  branchName: string;
+  pastorName: string;
+  cityOrZone: string;
+  notes: string;
+  branchCodePrefix: string; // e.g. 'F01'
+  branchInviteCode: string; // e.g. 'FIL-8K2P9Q'
+  filialPastorUid: string;
+  status: FilialStatus;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface BranchInvitation {
+  code: string; // FIL-XXXXXX
+  branchId: string;
+  branchName: string;
+  branchCodePrefix: string; // e.g. 'F01'
+  pastorName: string;
+  generalPastorUid: string;
+  generalPastorName: string;
   claimedByUid: string;
   createdAt: Timestamp;
   updatedAt: Timestamp;
@@ -168,6 +234,8 @@ export interface OfferingRecord {
   monthKey: string; // YYYY-MM
   notes: string;
   uplineUids?: string[];
+  branchId?: string;
+  generalPastorUid?: string;
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }
@@ -197,6 +265,19 @@ export interface LeaderMonthlyPayout {
   effectiveFundPct: number;
   amount: number;
   leadersInLevelCount: number;
+  updatedAt: Timestamp;
+}
+
+export interface MonthlyFundPool {
+  id: string; // `${pastorUid}_${monthKey}`
+  pastorUid: string;
+  monthKey: string; // YYYY-MM
+  lineLeaderPct: number;
+  lineLeaderPool: number;
+  lineLeaderCount: number;
+  pastoralLeaderPct: number;
+  pastoralLeaderPool: number;
+  pastoralLeaderCount: number;
   updatedAt: Timestamp;
 }
 
@@ -322,12 +403,34 @@ export interface WorkReport {
   updatedAt: Timestamp;
 }
 
+export type NotificationType = 'month_closure' | 'leader_announcement';
+
+export interface NotificationItem {
+  id: string;
+  type: NotificationType;
+  senderUid: string;
+  senderName: string;
+  senderLevel: LeadershipLevel;
+  recipientUid: string;
+  recipientMemberId: string;
+  lineName: string;
+  title: string;
+  message: string;
+  monthKey: string; // YYYY-MM
+  achievedLevel: string;
+  monthlyPoints: number;
+  read: boolean;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
 export type AppSection =
   | 'overview'
   | 'tree'
   | 'education'
   | 'members'
   | 'evidences'
+  | 'branches'
   | 'fund'
   | 'reports'
   | 'profile';
@@ -702,12 +805,12 @@ export const LEADER_OFFERING_TIERS: LeaderOfferingTier[] = [
   {
     level: 'Pastor de Filial',
     defaultPct: DEFAULT_FUND_DISTRIBUTION.pastorYFilial,
-    description: 'Comparte el porcentaje superior asignado a Pastor y Pastor de Filial (35%).',
+    description: 'Porcentaje superior asignado exclusivamente al Pastor de Filial en el fondo propio de su filial (35%).',
   },
   {
     level: 'Pastor',
     defaultPct: DEFAULT_FUND_DISTRIBUTION.pastorYFilial,
-    description: 'Comparte el porcentaje superior asignado a Pastor y Pastor de Filial (35%).',
+    description: 'Porcentaje superior asignado exclusivamente al Pastor General en el fondo de la Sede Central (35%).',
   },
 ];
 
@@ -739,15 +842,18 @@ export function getLeaderOfferingPercentage(
 }
 
 /**
- * Pastor General y Pastor de Filial comparten el mismo rubro superior (pastorYFilial),
- * mientras cada nivel restante divide su porcentaje asignado entre los líderes activos de ese nivel.
+ * Pastor General (Sede Central) y Pastor de Filial (su propia filial independiente)
+ * administran cada uno su propio Fondo General DDL por separado, sin dividir entre sí.
  */
 export function getLeadersSharingLevelCount(
   level: LeadershipLevel,
   countsByLevel: Map<LeadershipLevel, number>
 ): number {
-  if (level === 'Pastor' || level === 'Pastor de Filial') {
-    return (countsByLevel.get('Pastor') || 0) + (countsByLevel.get('Pastor de Filial') || 0);
+  if (level === 'Pastor') {
+    return countsByLevel.get('Pastor') || 0;
+  }
+  if (level === 'Pastor de Filial') {
+    return countsByLevel.get('Pastor de Filial') || 0;
   }
   return countsByLevel.get(level) || 0;
 }
@@ -796,3 +902,117 @@ export function calculateLevelOfferingAllocation(params: {
   };
 }
 
+export function getMemberTestOverrideExpiryMs(member: NetworkMember): number {
+  const dur = Number(member.levelOverrideDurationMin || 0);
+  if (dur !== 1 && dur !== 3 && dur !== 5) return 0;
+  if (member.levelOverrideStartedAt && typeof member.levelOverrideStartedAt.toMillis === 'function') {
+    return member.levelOverrideStartedAt.toMillis() + dur * 60_000;
+  }
+  return Number(member.levelOverrideExpiresAtMs || 0);
+}
+
+export function isMemberTestOverrideConfigured(member: NetworkMember): boolean {
+  const dur = Number(member.levelOverrideDurationMin || 0);
+  return (dur === 1 || dur === 3 || dur === 5) && getMemberTestOverrideExpiryMs(member) > 0;
+}
+
+export function getMemberTestOverrideRemainingMs(
+  member: NetworkMember,
+  nowMs: number = Date.now()
+): number {
+  const expiryMs = getMemberTestOverrideExpiryMs(member);
+  if (expiryMs <= 0) return 0;
+  return Math.max(0, expiryMs - nowMs);
+}
+
+export function formatRemainingCountdown(remainingMs: number): string {
+  const totalSec = Math.max(0, Math.ceil(remainingMs / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+export function computeMemberMonthlyQualifiedLevel(params: {
+  member: NetworkMember;
+  progressLogs: WeeklyProgress[];
+  evidences: WorkEvidence[];
+  monthKey?: string;
+}): { level: LeadershipLevel; totalPoints: number } {
+  const monthKey = params.monthKey ?? getCurrentMonthKey();
+  const seenWeekKeys = new Set<string>();
+  let audios = 0;
+  let devocionales = 0;
+  let resumenes = 0;
+  let sociales = 0;
+
+  for (const l of params.progressLogs) {
+    if (l.memberId !== params.member.id) continue;
+    if (getMonthKeyFromWeekKey(l.weekKey) !== monthKey) continue;
+    if (seenWeekKeys.has(l.weekKey)) continue;
+    seenWeekKeys.add(l.weekKey);
+    audios += l.audioDiarioCount;
+    devocionales += l.devocionalesCount;
+    if (l.resumenLecturaDone) resumenes += 1;
+    if (l.reunionSocialDone) sociales += 1;
+  }
+
+  const seenEvIds = new Set<string>();
+  for (const ev of params.evidences) {
+    if (ev.eventDate.slice(0, 7) !== monthKey) continue;
+    const matches =
+      ev.memberId === params.member.id ||
+      (!params.member.linkedUid &&
+        ev.memberId === 'GENERAL' &&
+        ev.leaderUid === params.member.leaderUid) ||
+      (Boolean(params.member.linkedUid) &&
+        ev.memberId === 'GENERAL' &&
+        ev.leaderUid === params.member.linkedUid);
+    if (matches) seenEvIds.add(ev.id);
+  }
+
+  const pts = calculateMonthlyQualificationPoints({
+    audios,
+    devocionales,
+    resumenes,
+    sociales,
+    evidencias: seenEvIds.size,
+  });
+
+  return {
+    level: getQualifiedLevelFromMonthlyPoints(pts.totalPoints),
+    totalPoints: pts.totalPoints,
+  };
+}
+
+export function resolveMemberEffectiveLevelForMonth(params: {
+  member: NetworkMember;
+  progressLogs: WeeklyProgress[];
+  evidences: WorkEvidence[];
+  monthKey?: string;
+}): {
+  level: LeadershipLevel;
+  monthlyLevel: LeadershipLevel;
+  totalPoints: number;
+  isTestActive: boolean;
+  isExempt: boolean;
+} {
+  const monthKey = params.monthKey ?? getCurrentMonthKey();
+  const isExempt = isExemptLeadershipLevel(params.member.leadershipLevel);
+  const isTestActive =
+    isMemberTestOverrideConfigured(params.member) && monthKey === getCurrentMonthKey();
+  const monthly = computeMemberMonthlyQualifiedLevel({
+    member: params.member,
+    progressLogs: params.progressLogs,
+    evidences: params.evidences,
+    monthKey,
+  });
+  const level: LeadershipLevel =
+    isExempt || isTestActive ? params.member.leadershipLevel : monthly.level;
+  return {
+    level,
+    monthlyLevel: monthly.level,
+    totalPoints: monthly.totalPoints,
+    isTestActive,
+    isExempt,
+  };
+}

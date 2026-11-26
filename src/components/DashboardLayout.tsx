@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   BarChart3,
   BookOpenCheck,
+  Building2,
   Camera,
   GitFork,
   Landmark,
@@ -46,6 +47,7 @@ const SECTION_TITLES: Record<AppSection, string> = {
   education: 'Control del Modelo Educativo',
   members: 'Directorio de Miembros Asignados',
   evidences: 'Evidencias Fotográficas de Labor',
+  branches: 'Filiales',
   fund: 'Fondo General DDL',
   reports: 'Reportes de la Obra',
   profile: 'Perfil del Líder',
@@ -64,9 +66,13 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const canViewGeneralFund = isExemptLeadershipLevel(leader.leadershipLevel);
+  const isGeneralPastor = leader.leadershipLevel === 'Pastor';
 
   const navItems = [
     ...BASE_NAV_ITEMS,
+    ...(isGeneralPastor
+      ? [{ id: 'branches' as AppSection, label: 'Filiales', icon: Building2 }]
+      : []),
     ...(canViewGeneralFund
       ? [{ id: 'fund' as AppSection, label: 'Fondo General DDL', icon: Landmark }]
       : []),
@@ -122,11 +128,16 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
       </nav>
 
       <div className="p-4 border-t border-white/10 space-y-3">
-        <div className="min-w-0">
+        <div className="min-w-0 space-y-0.5">
           <div className="text-sm font-medium text-white truncate">{leader.displayName}</div>
           <div className="text-xs text-blue-200 truncate">
             {formatLeadershipLevelLabel(leader.leadershipLevel)} · {leader.branch}
           </div>
+          {leader.branchCodePrefix && (
+            <div className="text-[11px] font-mono text-blue-300/90 truncate">
+              Prefijo filial: {leader.branchCodePrefix}-XXXXXX
+            </div>
+          )}
         </div>
         <button
           type="button"

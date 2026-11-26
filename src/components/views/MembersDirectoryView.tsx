@@ -1,39 +1,59 @@
-import React, { useMemo, useState } from 'react';
-import { Check, Copy, Edit3, KeyRound, Plus, Search, Trash2, UserPlus } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Check,
+  Clock,
+  Copy,
+  Edit3,
+  KeyRound,
+  Plus,
+  Search,
+  Trash2,
+  UserPlus,
+} from 'lucide-react';
 import {
   calculateProgressPct,
+  computeMemberMonthlyQualifiedLevel,
   formatLeadershipLevelLabel,
+  formatRemainingCountdown,
   getComplianceStatus,
+  getMemberTestOverrideRemainingMs,
+  getMonthKeyFromWeekKey,
   isExemptLeadershipLevel,
-  LEADERSHIP_LEVELS,
+  isMemberTestOverrideConfigured,
   LeaderProfile,
   LeadershipLevel,
+  MEMBER_ASSIGNABLE_LEVELS,
   NetworkMember,
   WeeklyProgress,
+  WorkEvidence,
 } from '../../types/ddl';
 
 interface MembersDirectoryViewProps {
   leader: LeaderProfile;
   members: NetworkMember[];
   progressLogs: WeeklyProgress[];
+  evidences?: WorkEvidence[];
   selectedWeek: string;
   onAddNewMember: (sponsorMemberId?: string) => void;
   onEditMember: (member: NetworkMember) => void;
   onDeleteMember: (member: NetworkMember) => Promise<void>;
   onGenerateInvite: (member: NetworkMember) => Promise<string>;
   onOverrideMemberLevel?: (memberId: string, nextLevel: LeadershipLevel) => Promise<void>;
+  onFinishTestOverride?: (memberId: string) => Promise<void>;
 }
 
 export const MembersDirectoryView: React.FC<MembersDirectoryViewProps> = ({
   leader,
   members,
   progressLogs,
+  evidences = [],
   selectedWeek,
   onAddNewMember,
   onEditMember,
   onDeleteMember,
   onGenerateInvite,
   onOverrideMemberLevel,
+  onFinishTestOverride,
 }) => {
   const [search, setSearch] = useState('');
   const [levelFilter, setLevelFilter] = useState('ALL');
@@ -43,8 +63,21 @@ export const MembersDirectoryView: React.FC<MembersDirectoryViewProps> = ({
   const [generatingInviteId, setGeneratingInviteId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [overridingLevelId, setOverridingLevelId] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const canPastoralOverride = isExemptLeadershipLevel(leader.leadershipLevel);
+
+  const hasActiveTests = useMemo(
+    () => members.some((m) => isMemberTestOverrideConfigured(m)),
+    [members]
+  );
+
+  useEffect(() => {
+    if (!hasActiveTests) return;
+    setNowMs(Date.now());
+    const id = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [hasActiveTests]);
 
   const memberById = useMemo(() => {
     const map = new Map<string, NetworkMember>();
@@ -70,6 +103,41 @@ export const MembersDirectoryView: React.FC<MembersDirectoryViewProps> = ({
     return map;
   }, [progressLogs, selectedWeek]);
 
+  const selectedWeekMonth = getMonthKeyFromWeekKey(selectedWeek);
+
+  const monthlyStandingByMemberId = useMemo(() => {
+    const map = new Map<string, { level: LeadershipLevel; totalPoints: number }>();
+    for (const m of members) {
+      map.set(
+        m.id,
+        computeMemberMonthlyQualifiedLevel({
+          member: m,
+          progressLogs,
+          evidences,
+          monthKey: selectedWeekMonth,
+        })
+      );
+    }
+    return map;
+  }, [members, progressLogs, evidences, selectedWeekMonth]);
+
+  const getDisplayedMemberStanding = (member: NetworkMember) => {
+    const monthly = monthlyStandingByMemberId.get(member.id) ?? {
+      level: member.leadershipLevel,
+      totalPoints: 0,
+    };
+    const isExempt = isExemptLeadershipLevel(member.leadershipLevel);
+    const isTestActive = isMemberTestOverrideConfigured(member);
+    const level: LeadershipLevel =
+      isExempt || isTestActive ? member.leadershipLevel : monthly.level;
+    return {
+      level,
+      monthlyLevel: monthly.level,
+      totalPoints: monthly.totalPoints,
+      isTestActive,
+    };
+  };
+
   const lines = useMemo(() => {
     const s = new Set<string>();
     for (const m of members) if (m.lineName) s.add(m.lineName);
@@ -79,7 +147,8 @@ export const MembersDirectoryView: React.FC<MembersDirectoryViewProps> = ({
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return members.filter((m) => {
-      if (levelFilter !== 'ALL' && m.leadershipLevel !== levelFilter) return false;
+      const displayedLevel = getDisplayedMemberStanding(m).level;
+      if (levelFilter !== 'ALL' && displayedLevel !== levelFilter) return false;
       if (lineFilter !== 'ALL' && m.lineName !== lineFilter) return false;
       if (q) {
         return (
@@ -91,7 +160,7 @@ export const MembersDirectoryView: React.FC<MembersDirectoryViewProps> = ({
       }
       return true;
     });
-  }, [members, levelFilter, lineFilter, search]);
+  }, [members, levelFilter, lineFilter, search, monthlyStandingByMemberId]);
 
   const handleConfirmDelete = async (member: NetworkMember) => {
     setDeletingId(member.id);
@@ -130,7 +199,8 @@ export const MembersDirectoryView: React.FC<MembersDirectoryViewProps> = ({
   };
 
   const handlePastoralLevelChange = async (member: NetworkMember, nextLevel: LeadershipLevel) => {
-    if (!onOverrideMemberLevel || nextLevel === member.leadershipLevel) return;
+    const currentDisplayed = getDisplayedMemberStanding(member).level;
+    if (!onOverrideMemberLevel || nextLevel === currentDisplayed) return;
     setOverridingLevelId(member.id);
     try {
       await onOverrideMemberLevel(member.id, nextLevel);
@@ -162,7 +232,7 @@ export const MembersDirectoryView: React.FC<MembersDirectoryViewProps> = ({
             className="px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-700"
           >
             <option value="ALL">Todos los niveles</option>
-            {LEADERSHIP_LEVELS.map((lvl) => (
+            {MEMBER_ASSIGNABLE_LEVELS.map((lvl) => (
               <option key={lvl} value={lvl}>
                 {formatLeadershipLevelLabel(lvl)}
               </option>
@@ -215,7 +285,7 @@ export const MembersDirectoryView: React.FC<MembersDirectoryViewProps> = ({
                 <tr className="bg-slate-50 border-b border-slate-200 text-xs font-medium text-slate-500">
                   <th className="py-3 px-5">Nombre y Contacto</th>
                   <th className="py-3 px-4">
-                    Nivel DDL {canPastoralOverride ? '(Ajuste Pastoral)' : ''}
+                    Nivel DDL {canPastoralOverride ? '(Prueba 1-5 min)' : ''}
                   </th>
                   <th className="py-3 px-4">Discipulador / Línea</th>
                   <th className="py-3 px-4">Vinculación de Cuenta</th>
@@ -237,6 +307,7 @@ export const MembersDirectoryView: React.FC<MembersDirectoryViewProps> = ({
                       : memberById.get(m.sponsorMemberId)?.fullName || leader.displayName);
                   const pct = calculateProgressPct(progressMap.get(m.id));
                   const st = getComplianceStatus(pct);
+                  const standing = getDisplayedMemberStanding(m);
                   const isConfirming = confirmDeleteId === m.id;
 
                   return (
@@ -251,23 +322,64 @@ export const MembersDirectoryView: React.FC<MembersDirectoryViewProps> = ({
 
                       <td className="py-3 px-4 text-slate-800 font-medium">
                         {canPastoralOverride && onOverrideMemberLevel ? (
-                          <select
-                            aria-label={`Nivel DDL de ${m.fullName}`}
-                            disabled={overridingLevelId === m.id}
-                            value={m.leadershipLevel}
-                            onChange={(e) =>
-                              void handlePastoralLevelChange(m, e.target.value as LeadershipLevel)
-                            }
-                            className="px-2.5 py-1.5 text-xs font-medium border border-slate-300 rounded-md bg-white focus:outline-none focus:ring-2 focus:ring-blue-700 disabled:opacity-60"
-                          >
-                            {LEADERSHIP_LEVELS.map((lvl) => (
-                              <option key={lvl} value={lvl}>
-                                {formatLeadershipLevelLabel(lvl)}
-                              </option>
-                            ))}
-                          </select>
+                          <div className="space-y-1">
+                            <select
+                              aria-label={`Nivel DDL de ${m.fullName}`}
+                              disabled={overridingLevelId === m.id}
+                              value={standing.level}
+                              onChange={(e) =>
+                                void handlePastoralLevelChange(m, e.target.value as LeadershipLevel)
+                              }
+                              className="px-2.5 py-1.5 text-xs font-medium border border-slate-300 rounded-md bg-white focus:outline-none focus:ring-2 focus:ring-blue-700 disabled:opacity-60"
+                            >
+                              {MEMBER_ASSIGNABLE_LEVELS.map((lvl) => (
+                                <option key={lvl} value={lvl}>
+                                  {formatLeadershipLevelLabel(lvl)}
+                                </option>
+                              ))}
+                            </select>
+                            <div className="text-[11px] font-normal text-slate-500 font-mono">
+                              Mes: {standing.totalPoints} pts
+                              {standing.isTestActive
+                                ? ` · Progreso: ${formatLeadershipLevelLabel(standing.monthlyLevel)}`
+                                : ''}
+                            </div>
+                            {standing.isTestActive && (
+                              <div className="flex items-center gap-2 text-[11px] text-blue-800 font-mono">
+                                <span className="inline-flex items-center gap-1">
+                                  <Clock className="w-3 h-3" />
+                                  {formatRemainingCountdown(
+                                    getMemberTestOverrideRemainingMs(m, nowMs)
+                                  )}
+                                </span>
+                                {onFinishTestOverride && (
+                                  <button
+                                    type="button"
+                                    disabled={overridingLevelId === m.id}
+                                    onClick={async () => {
+                                      setOverridingLevelId(m.id);
+                                      try {
+                                        await onFinishTestOverride(m.id);
+                                      } finally {
+                                        setOverridingLevelId(null);
+                                      }
+                                    }}
+                                    className="font-sans font-semibold text-[#0B1136] hover:underline cursor-pointer"
+                                  >
+                                    Finalizar
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </div>
                         ) : (
-                          formatLeadershipLevelLabel(m.leadershipLevel)
+                          <div>
+                            <div>{formatLeadershipLevelLabel(standing.level)}</div>
+                            <div className="text-[11px] font-normal text-slate-500 font-mono">
+                              Mes: {standing.totalPoints} pts
+                              {standing.isTestActive ? ' · Prueba activa' : ''}
+                            </div>
+                          </div>
                         )}
                       </td>
 

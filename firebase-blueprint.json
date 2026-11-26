@@ -65,6 +65,30 @@
           "type": "array",
           "description": "Lista acotada (máx 15) de UIDs de líderes ascendentes en la línea discipular."
         },
+        "branchId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128,
+          "description": "ID de la filial en /branches/ si este perfil pertenece a una filial independiente."
+        },
+        "branchCodePrefix": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 8,
+          "description": "Prefijo exclusivo de invitación para miembros de esta filial (ej. F01)."
+        },
+        "generalPastorUid": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128,
+          "description": "UID del Pastor General que supervisa esta filial sin mezclar estructuras ni fondos."
+        },
+        "branchInviteCode": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 16,
+          "description": "Código FIL-XXXXXX con el que se vinculó el Pastor de Filial."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -186,6 +210,31 @@
           "type": "array",
           "description": "Lista acotada (máx 15) de UIDs de líderes ascendentes autorizados a consultar este miembro."
         },
+        "levelOverrideDurationMin": {
+          "type": "integer",
+          "description": "Duración en minutos (1, 3 o 5) del ajuste pastoral temporal de prueba; 0 cuando no está activo."
+        },
+        "levelOverrideStartedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Marca temporal del servidor cuando inició el ajuste pastoral temporal de prueba."
+        },
+        "levelOverrideExpiresAtMs": {
+          "type": "integer",
+          "description": "Tiempo Unix en milisegundos en que expira el ajuste pastoral temporal de prueba; 0 cuando está inactivo."
+        },
+        "branchId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128,
+          "description": "ID de la filial a la que pertenece este miembro."
+        },
+        "generalPastorUid": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128,
+          "description": "UID del Pastor General supervisor de la filial."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -260,6 +309,16 @@
         "uplineUids": {
           "type": "array",
           "description": "Lista acotada (máx 15) de UIDs ascendentes en la línea discipular."
+        },
+        "branchId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "generalPastorUid": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
         },
         "createdAt": {
           "type": "string",
@@ -339,6 +398,16 @@
           "type": "array",
           "description": "Lista acotada (máx 15) de UIDs ascendentes en la línea discipular."
         },
+        "branchId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "generalPastorUid": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -369,7 +438,7 @@
           "type": "string",
           "minLength": 10,
           "maxLength": 10,
-          "pattern": "^DDL-[A-Z0-9]{6}$"
+          "pattern": "^(DDL|F[0-9][A-Z0-9])-[A-Z0-9]{6}$"
         },
         "issuerUid": {
           "type": "string",
@@ -420,6 +489,21 @@
           "maxLength": 100
         },
         "claimedByUid": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "branchId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "branchCodePrefix": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 8
+        },
+        "generalPastorUid": {
           "type": "string",
           "minLength": 0,
           "maxLength": 128
@@ -568,6 +652,16 @@
         "uplineUids": {
           "type": "array",
           "description": "Lista acotada (máx 15) de UIDs ascendentes autorizados (Pastor / Pastor de Filial)."
+        },
+        "branchId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "generalPastorUid": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
         },
         "createdAt": {
           "type": "string",
@@ -791,6 +885,314 @@
         "generatedAt",
         "updatedAt"
       ]
+    },
+    "NotificationItem": {
+      "title": "NotificationItem",
+      "description": "Notificación de cierre de mes o aviso emitido por un líder a los perfiles bajo su línea discipular.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["month_closure", "leader_announcement"]
+        },
+        "senderUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "senderLevel": {
+          "type": "string",
+          "enum": [
+            "Oyente",
+            "Miembro",
+            "Discípulo",
+            "Líder de Línea",
+            "Líder Pastoral",
+            "Pastor de Filial",
+            "Pastor"
+          ]
+        },
+        "recipientUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "recipientMemberId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "lineName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "message": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 800
+        },
+        "monthKey": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^\\d{4}-\\d{2}$"
+        },
+        "achievedLevel": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "monthlyPoints": {
+          "type": "integer",
+          "description": "Puntuación mensual (0-100) en notificaciones de cierre de mes."
+        },
+        "read": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "type",
+        "senderUid",
+        "senderName",
+        "senderLevel",
+        "recipientUid",
+        "recipientMemberId",
+        "lineName",
+        "title",
+        "message",
+        "monthKey",
+        "achievedLevel",
+        "monthlyPoints",
+        "read",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MonthlyFundPool": {
+      "title": "MonthlyFundPool",
+      "description": "Fondo mensual disponible por nivel de liderazgo calificable publicado por la autoridad pastoral para cálculo en tiempo real sin exponer totales globales.",
+      "type": "object",
+      "properties": {
+        "pastorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "monthKey": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^\\d{4}-\\d{2}$"
+        },
+        "lineLeaderPct": {
+          "type": "number"
+        },
+        "lineLeaderPool": {
+          "type": "number"
+        },
+        "lineLeaderCount": {
+          "type": "integer"
+        },
+        "pastoralLeaderPct": {
+          "type": "number"
+        },
+        "pastoralLeaderPool": {
+          "type": "number"
+        },
+        "pastoralLeaderCount": {
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "pastorUid",
+        "monthKey",
+        "lineLeaderPct",
+        "lineLeaderPool",
+        "lineLeaderCount",
+        "pastoralLeaderPct",
+        "pastoralLeaderPool",
+        "pastoralLeaderCount",
+        "updatedAt"
+      ]
+    },
+    "FilialBranch": {
+      "title": "FilialBranch",
+      "description": "Filial independiente creada por el Pastor General con su Pastor de Filial asignado y prefijo exclusivo de invitación.",
+      "type": "object",
+      "properties": {
+        "generalPastorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "generalPastorName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "branchName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "pastorName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "cityOrZone": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 400
+        },
+        "branchCodePrefix": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 3,
+          "pattern": "^F[0-9][A-Z0-9]$"
+        },
+        "branchInviteCode": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^FIL-[A-Z0-9]{6}$"
+        },
+        "filialPastorUid": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Pendiente", "Activa", "Inactiva"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "generalPastorUid",
+        "generalPastorName",
+        "branchName",
+        "pastorName",
+        "cityOrZone",
+        "notes",
+        "branchCodePrefix",
+        "branchInviteCode",
+        "filialPastorUid",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BranchInvitation": {
+      "title": "BranchInvitation",
+      "description": "Invitación exclusiva FIL-XXXXXX para vincular a un Pastor de Filial en su propio espacio independiente.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^FIL-[A-Z0-9]{6}$"
+        },
+        "branchId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "branchName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "branchCodePrefix": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 3,
+          "pattern": "^F[0-9][A-Z0-9]$"
+        },
+        "pastorName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "generalPastorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "generalPastorName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "claimedByUid": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "code",
+        "branchId",
+        "branchName",
+        "branchCodePrefix",
+        "pastorName",
+        "generalPastorUid",
+        "generalPastorName",
+        "claimedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -834,9 +1236,25 @@
       "schema": { "$ref": "#/entities/LeaderMonthlyPayout" },
       "description": "Ofrenda individual mensual asignada a cada líder según su nivel y división entre líderes del mismo nivel."
     },
+    "/monthlyFundPools/{poolId}": {
+      "schema": { "$ref": "#/entities/MonthlyFundPool" },
+      "description": "Bolsa mensual por nivel de liderazgo calificable para cálculo inmediato en línea descendente."
+    },
     "/workReports/{reportId}": {
       "schema": { "$ref": "#/entities/WorkReport" },
       "description": "Reportes mensuales completos de la obra almacenados por Pastor General o Pastor de Filial."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/NotificationItem" },
+      "description": "Notificaciones de cierre de mes y avisos enviados por líderes a sus líneas discipulares."
+    },
+    "/branches/{branchId}": {
+      "schema": { "$ref": "#/entities/FilialBranch" },
+      "description": "Filiales registradas y supervisadas por el Pastor General."
+    },
+    "/branchInvitations/{code}": {
+      "schema": { "$ref": "#/entities/BranchInvitation" },
+      "description": "Códigos de invitación exclusivos FIL-XXXXXX para pastores de filial."
     }
   }
 }

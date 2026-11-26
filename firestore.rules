@@ -30,7 +30,15 @@ service cloud.firestore {
     }
 
     function isValidInviteCode(code) {
-      return code is string && code.size() == 10 && code.matches('^DDL-[A-Z0-9]{6}$');
+      return code is string && code.size() == 10 && code.matches('^(DDL|F[0-9][A-Z0-9])-[A-Z0-9]{6}$');
+    }
+
+    function isValidBranchInviteCode(code) {
+      return code is string && code.size() == 10 && code.matches('^FIL-[A-Z0-9]{6}$');
+    }
+
+    function isValidBranchCodePrefix(prefix) {
+      return prefix is string && prefix.size() == 3 && prefix.matches('^F[0-9][A-Z0-9]$');
     }
 
     function isValidDateStr(d) {
@@ -48,6 +56,11 @@ service cloud.firestore {
     function isPastoralRole() {
       return exists(/databases/$(database)/documents/leaders/$(request.auth.uid)) &&
         get(/databases/$(database)/documents/leaders/$(request.auth.uid)).data.leadershipLevel in ['Pastor', 'Pastor de Filial'];
+    }
+
+    function isGeneralPastor() {
+      return exists(/databases/$(database)/documents/leaders/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/leaders/$(request.auth.uid)).data.leadershipLevel == 'Pastor';
     }
 
     function isValidUidList(listVal) {
@@ -96,7 +109,9 @@ service cloud.firestore {
         'uid', 'displayName', 'leadershipLevel', 'branch', 'ministryGoal', 'photoURL', 'createdAt', 'updatedAt'
       ]) && data.keys().hasOnly([
         'uid', 'displayName', 'leadershipLevel', 'branch', 'ministryGoal', 'photoURL',
-        'sponsorLeaderUid', 'linkedMemberId', 'uplineUids', 'createdAt', 'updatedAt'
+        'sponsorLeaderUid', 'linkedMemberId', 'uplineUids',
+        'branchId', 'branchCodePrefix', 'generalPastorUid', 'branchInviteCode',
+        'createdAt', 'updatedAt'
       ]) &&
       data.uid is string && data.uid == request.auth.uid && data.uid == leaderId &&
       data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 100 &&
@@ -107,6 +122,10 @@ service cloud.firestore {
       (!('sponsorLeaderUid' in data) || (data.sponsorLeaderUid is string && data.sponsorLeaderUid.size() <= 128)) &&
       (!('linkedMemberId' in data) || (data.linkedMemberId is string && data.linkedMemberId.size() <= 128)) &&
       (!('uplineUids' in data) || isValidUidList(data.uplineUids)) &&
+      (!('branchId' in data) || (data.branchId is string && data.branchId.size() <= 128)) &&
+      (!('branchCodePrefix' in data) || (data.branchCodePrefix is string && data.branchCodePrefix.size() <= 8)) &&
+      (!('generalPastorUid' in data) || (data.generalPastorUid is string && data.generalPastorUid.size() <= 128)) &&
+      (!('branchInviteCode' in data) || (data.branchInviteCode is string && data.branchInviteCode.size() <= 16)) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -125,7 +144,10 @@ service cloud.firestore {
         'leaderUid', 'fullName', 'leadershipLevel', 'sponsorMemberId', 'lineName', 'status', 'phone', 'notes', 'joinedDate', 'createdAt', 'updatedAt'
       ]) && data.keys().hasOnly([
         'leaderUid', 'fullName', 'leadershipLevel', 'sponsorMemberId', 'lineName', 'status', 'phone', 'notes', 'joinedDate',
-        'linkedUid', 'inviteCode', 'uplineUids', 'createdAt', 'updatedAt'
+        'linkedUid', 'inviteCode', 'uplineUids',
+        'levelOverrideDurationMin', 'levelOverrideStartedAt', 'levelOverrideExpiresAtMs',
+        'branchId', 'generalPastorUid',
+        'createdAt', 'updatedAt'
       ]) &&
       isValidId(data.leaderUid) &&
       data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100 &&
@@ -139,6 +161,11 @@ service cloud.firestore {
       (!('linkedUid' in data) || (data.linkedUid is string && data.linkedUid.size() <= 128)) &&
       (!('inviteCode' in data) || (data.inviteCode is string && data.inviteCode.size() <= 32)) &&
       (!('uplineUids' in data) || isValidUidList(data.uplineUids)) &&
+      (!('levelOverrideDurationMin' in data) || (data.levelOverrideDurationMin is int && data.levelOverrideDurationMin in [0, 1, 3, 5])) &&
+      (!('levelOverrideStartedAt' in data) || data.levelOverrideStartedAt is timestamp) &&
+      (!('levelOverrideExpiresAtMs' in data) || (data.levelOverrideExpiresAtMs is int && data.levelOverrideExpiresAtMs >= 0)) &&
+      (!('branchId' in data) || (data.branchId is string && data.branchId.size() <= 128)) &&
+      (!('generalPastorUid' in data) || (data.generalPastorUid is string && data.generalPastorUid.size() <= 128)) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -148,7 +175,7 @@ service cloud.firestore {
         'leaderUid', 'memberId', 'weekKey', 'audioDiarioCount', 'devocionalesCount', 'resumenLecturaDone', 'resumenLecturaTema', 'reunionSocialDone', 'createdAt', 'updatedAt'
       ]) && data.keys().hasOnly([
         'leaderUid', 'memberId', 'weekKey', 'audioDiarioCount', 'devocionalesCount', 'resumenLecturaDone', 'resumenLecturaTema', 'reunionSocialDone',
-        'memberUid', 'uplineUids', 'createdAt', 'updatedAt'
+        'memberUid', 'uplineUids', 'branchId', 'generalPastorUid', 'createdAt', 'updatedAt'
       ]) &&
       isValidId(data.leaderUid) &&
       isValidId(data.memberId) &&
@@ -160,6 +187,8 @@ service cloud.firestore {
       data.reunionSocialDone is bool &&
       (!('memberUid' in data) || (data.memberUid is string && data.memberUid.size() <= 128)) &&
       (!('uplineUids' in data) || isValidUidList(data.uplineUids)) &&
+      (!('branchId' in data) || (data.branchId is string && data.branchId.size() <= 128)) &&
+      (!('generalPastorUid' in data) || (data.generalPastorUid is string && data.generalPastorUid.size() <= 128)) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -169,7 +198,7 @@ service cloud.firestore {
         'leaderUid', 'title', 'category', 'eventDate', 'memberId', 'lineName', 'description', 'imageDataUrl', 'createdAt', 'updatedAt'
       ]) && data.keys().hasOnly([
         'leaderUid', 'title', 'category', 'eventDate', 'memberId', 'lineName', 'description', 'imageDataUrl',
-        'uplineUids', 'createdAt', 'updatedAt'
+        'uplineUids', 'branchId', 'generalPastorUid', 'createdAt', 'updatedAt'
       ]) &&
       isValidId(data.leaderUid) &&
       data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
@@ -181,6 +210,8 @@ service cloud.firestore {
       data.imageDataUrl is string && data.imageDataUrl.size() >= 20 && data.imageDataUrl.size() <= 450000 &&
       data.imageDataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,.*$') &&
       (!('uplineUids' in data) || isValidUidList(data.uplineUids)) &&
+      (!('branchId' in data) || (data.branchId is string && data.branchId.size() <= 128)) &&
+      (!('generalPastorUid' in data) || (data.generalPastorUid is string && data.generalPastorUid.size() <= 128)) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -191,7 +222,9 @@ service cloud.firestore {
         'lineName', 'leadershipLevel', 'branch', 'claimedByUid', 'createdAt', 'updatedAt'
       ]) && data.keys().hasOnly([
         'code', 'issuerUid', 'issuerName', 'issuerUplineUids', 'memberId', 'memberName',
-        'lineName', 'leadershipLevel', 'branch', 'claimedByUid', 'createdAt', 'updatedAt'
+        'lineName', 'leadershipLevel', 'branch', 'claimedByUid',
+        'branchId', 'branchCodePrefix', 'generalPastorUid',
+        'createdAt', 'updatedAt'
       ]) &&
       isValidInviteCode(data.code) && data.code == code &&
       isValidId(data.issuerUid) &&
@@ -202,6 +235,51 @@ service cloud.firestore {
       data.lineName is string && data.lineName.size() >= 2 && data.lineName.size() <= 80 &&
       isValidLeadershipLevel(data.leadershipLevel) &&
       data.branch is string && data.branch.size() >= 2 && data.branch.size() <= 100 &&
+      data.claimedByUid is string && data.claimedByUid.size() <= 128 &&
+      (!('branchId' in data) || (data.branchId is string && data.branchId.size() <= 128)) &&
+      (!('branchCodePrefix' in data) || (data.branchCodePrefix is string && data.branchCodePrefix.size() <= 8)) &&
+      (!('generalPastorUid' in data) || (data.generalPastorUid is string && data.generalPastorUid.size() <= 128)) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidFilialBranch(data) {
+      return data.keys().hasAll([
+        'generalPastorUid', 'generalPastorName', 'branchName', 'pastorName', 'cityOrZone', 'notes',
+        'branchCodePrefix', 'branchInviteCode', 'filialPastorUid', 'status', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'generalPastorUid', 'generalPastorName', 'branchName', 'pastorName', 'cityOrZone', 'notes',
+        'branchCodePrefix', 'branchInviteCode', 'filialPastorUid', 'status', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.generalPastorUid) &&
+      data.generalPastorName is string && data.generalPastorName.size() >= 2 && data.generalPastorName.size() <= 100 &&
+      data.branchName is string && data.branchName.size() >= 2 && data.branchName.size() <= 100 &&
+      data.pastorName is string && data.pastorName.size() >= 2 && data.pastorName.size() <= 100 &&
+      data.cityOrZone is string && data.cityOrZone.size() <= 120 &&
+      data.notes is string && data.notes.size() <= 400 &&
+      isValidBranchCodePrefix(data.branchCodePrefix) &&
+      isValidBranchInviteCode(data.branchInviteCode) &&
+      data.filialPastorUid is string && data.filialPastorUid.size() <= 128 &&
+      data.status in ['Pendiente', 'Activa', 'Inactiva'] &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidBranchInvitation(data, code) {
+      return data.keys().hasAll([
+        'code', 'branchId', 'branchName', 'branchCodePrefix', 'pastorName',
+        'generalPastorUid', 'generalPastorName', 'claimedByUid', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'code', 'branchId', 'branchName', 'branchCodePrefix', 'pastorName',
+        'generalPastorUid', 'generalPastorName', 'claimedByUid', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidBranchInviteCode(data.code) && data.code == code &&
+      isValidId(data.branchId) &&
+      data.branchName is string && data.branchName.size() >= 2 && data.branchName.size() <= 100 &&
+      isValidBranchCodePrefix(data.branchCodePrefix) &&
+      data.pastorName is string && data.pastorName.size() >= 2 && data.pastorName.size() <= 100 &&
+      isValidId(data.generalPastorUid) &&
+      data.generalPastorName is string && data.generalPastorName.size() >= 2 && data.generalPastorName.size() <= 100 &&
       data.claimedByUid is string && data.claimedByUid.size() <= 128 &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
@@ -229,7 +307,7 @@ service cloud.firestore {
         'offeringDate', 'monthKey', 'notes', 'createdAt', 'updatedAt'
       ]) && data.keys().hasOnly([
         'leaderUid', 'leaderName', 'leaderLevel', 'lineName', 'branch', 'amount', 'category',
-        'offeringDate', 'monthKey', 'notes', 'uplineUids', 'createdAt', 'updatedAt'
+        'offeringDate', 'monthKey', 'notes', 'uplineUids', 'branchId', 'generalPastorUid', 'createdAt', 'updatedAt'
       ]) &&
       isValidId(data.leaderUid) &&
       data.leaderName is string && data.leaderName.size() >= 2 && data.leaderName.size() <= 100 &&
@@ -242,6 +320,8 @@ service cloud.firestore {
       isValidMonthKey(data.monthKey) &&
       data.notes is string && data.notes.size() <= 300 &&
       (!('uplineUids' in data) || isValidUidList(data.uplineUids)) &&
+      (!('branchId' in data) || (data.branchId is string && data.branchId.size() <= 128)) &&
+      (!('generalPastorUid' in data) || (data.generalPastorUid is string && data.generalPastorUid.size() <= 128)) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -287,6 +367,26 @@ service cloud.firestore {
       data.effectiveFundPct is number && data.effectiveFundPct >= 0 && data.effectiveFundPct <= 100 &&
       data.amount is number && data.amount >= 0 && data.amount <= 10000000 &&
       data.leadersInLevelCount is int && data.leadersInLevelCount >= 0 && data.leadersInLevelCount <= 10000 &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidMonthlyFundPool(data, poolId) {
+      return data.keys().hasAll([
+        'pastorUid', 'monthKey', 'lineLeaderPct', 'lineLeaderPool', 'lineLeaderCount',
+        'pastoralLeaderPct', 'pastoralLeaderPool', 'pastoralLeaderCount', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'pastorUid', 'monthKey', 'lineLeaderPct', 'lineLeaderPool', 'lineLeaderCount',
+        'pastoralLeaderPct', 'pastoralLeaderPool', 'pastoralLeaderCount', 'updatedAt'
+      ]) &&
+      isValidId(data.pastorUid) &&
+      isValidMonthKey(data.monthKey) &&
+      poolId == (data.pastorUid + '_' + data.monthKey) &&
+      data.lineLeaderPct is number && data.lineLeaderPct >= 0 && data.lineLeaderPct <= 100 &&
+      data.lineLeaderPool is number && data.lineLeaderPool >= 0 && data.lineLeaderPool <= 10000000 &&
+      data.lineLeaderCount is int && data.lineLeaderCount >= 0 && data.lineLeaderCount <= 10000 &&
+      data.pastoralLeaderPct is number && data.pastoralLeaderPct >= 0 && data.pastoralLeaderPct <= 100 &&
+      data.pastoralLeaderPool is number && data.pastoralLeaderPool >= 0 && data.pastoralLeaderPool <= 10000000 &&
+      data.pastoralLeaderCount is int && data.pastoralLeaderCount >= 0 && data.pastoralLeaderCount <= 10000 &&
       data.updatedAt is timestamp;
     }
 
@@ -363,6 +463,33 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
+    function isValidNotification(data) {
+      return data.keys().hasAll([
+        'type', 'senderUid', 'senderName', 'senderLevel', 'recipientUid', 'recipientMemberId',
+        'lineName', 'title', 'message', 'monthKey', 'achievedLevel', 'monthlyPoints', 'read',
+        'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'type', 'senderUid', 'senderName', 'senderLevel', 'recipientUid', 'recipientMemberId',
+        'lineName', 'title', 'message', 'monthKey', 'achievedLevel', 'monthlyPoints', 'read',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.type in ['month_closure', 'leader_announcement'] &&
+      isValidId(data.senderUid) &&
+      data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 100 &&
+      isValidLeadershipLevel(data.senderLevel) &&
+      isValidId(data.recipientUid) &&
+      isValidId(data.recipientMemberId) &&
+      data.lineName is string && data.lineName.size() <= 80 &&
+      data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
+      data.message is string && data.message.size() >= 2 && data.message.size() <= 800 &&
+      isValidMonthKey(data.monthKey) &&
+      data.achievedLevel is string && data.achievedLevel.size() <= 40 &&
+      data.monthlyPoints is int && data.monthlyPoints >= 0 && data.monthlyPoints <= 100 &&
+      data.read is bool &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
     // 1. Leader Operational Profiles
     match /leaders/{leaderId} {
       allow get: if isVerifiedUser() && isValidId(leaderId) && request.auth.uid == leaderId;
@@ -371,13 +498,30 @@ service cloud.firestore {
         isValidId(leaderId) &&
         request.auth.uid == leaderId &&
         isValidLeaderProfile(incoming(), leaderId) &&
-        incoming().leadershipLevel == 'Oyente' &&
-        'sponsorLeaderUid' in incoming() && incoming().sponsorLeaderUid != '' &&
-        'linkedMemberId' in incoming() && incoming().linkedMemberId != '' &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        exists(/databases/$(database)/documents/members/$(incoming().linkedMemberId)) &&
-        getAfter(/databases/$(database)/documents/members/$(incoming().linkedMemberId)).data.linkedUid == request.auth.uid;
+        (
+          (
+            incoming().leadershipLevel == 'Oyente' &&
+            'sponsorLeaderUid' in incoming() && incoming().sponsorLeaderUid != '' &&
+            'linkedMemberId' in incoming() && incoming().linkedMemberId != '' &&
+            exists(/databases/$(database)/documents/members/$(incoming().linkedMemberId)) &&
+            getAfter(/databases/$(database)/documents/members/$(incoming().linkedMemberId)).data.linkedUid == request.auth.uid
+          ) ||
+          (
+            incoming().leadershipLevel == 'Pastor de Filial' &&
+            'branchId' in incoming() && isValidId(incoming().branchId) &&
+            'generalPastorUid' in incoming() && isValidId(incoming().generalPastorUid) &&
+            'branchInviteCode' in incoming() && isValidBranchInviteCode(incoming().branchInviteCode) &&
+            exists(/databases/$(database)/documents/branchInvitations/$(incoming().branchInviteCode)) &&
+            get(/databases/$(database)/documents/branchInvitations/$(incoming().branchInviteCode)).data.claimedByUid == '' &&
+            get(/databases/$(database)/documents/branchInvitations/$(incoming().branchInviteCode)).data.branchId == incoming().branchId &&
+            get(/databases/$(database)/documents/branchInvitations/$(incoming().branchInviteCode)).data.generalPastorUid == incoming().generalPastorUid &&
+            getAfter(/databases/$(database)/documents/branchInvitations/$(incoming().branchInviteCode)).data.claimedByUid == request.auth.uid &&
+            exists(/databases/$(database)/documents/branches/$(incoming().branchId)) &&
+            getAfter(/databases/$(database)/documents/branches/$(incoming().branchId)).data.filialPastorUid == request.auth.uid
+          )
+        );
       allow update: if isVerifiedUser() &&
         isValidId(leaderId) &&
         request.auth.uid == leaderId &&
@@ -419,18 +563,99 @@ service cloud.firestore {
       }
     }
 
+    // 2b. Filial Branches managed by Pastor General
+    match /branches/{branchId} {
+      allow get: if isVerifiedUser() && isValidId(branchId) && (
+        resource == null ||
+        existing().generalPastorUid == request.auth.uid ||
+        existing().filialPastorUid == request.auth.uid
+      );
+      allow list: if isVerifiedUser() && (
+        existing().generalPastorUid == request.auth.uid ||
+        existing().filialPastorUid == request.auth.uid
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(branchId) &&
+        isGeneralPastor() &&
+        isValidFilialBranch(incoming()) &&
+        incoming().generalPastorUid == request.auth.uid &&
+        incoming().filialPastorUid == '' &&
+        incoming().status == 'Pendiente' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(branchId) &&
+        isValidFilialBranch(incoming()) &&
+        incoming().generalPastorUid == existing().generalPastorUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isGeneralPastor() &&
+            existing().generalPastorUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'branchName', 'pastorName', 'cityOrZone', 'notes', 'branchInviteCode', 'filialPastorUid', 'status', 'updatedAt'
+            ])
+          ) ||
+          (
+            existing().filialPastorUid == '' &&
+            incoming().filialPastorUid == request.auth.uid &&
+            incoming().status == 'Activa' &&
+            exists(/databases/$(database)/documents/branchInvitations/$(existing().branchInviteCode)) &&
+            get(/databases/$(database)/documents/branchInvitations/$(existing().branchInviteCode)).data.branchId == branchId &&
+            getAfter(/databases/$(database)/documents/branchInvitations/$(existing().branchInviteCode)).data.claimedByUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['filialPastorUid', 'pastorName', 'status', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerifiedUser() &&
+        isValidId(branchId) &&
+        isGeneralPastor() &&
+        existing().generalPastorUid == request.auth.uid;
+    }
+
+    // 2c. Exclusive Filial Pastor Invitations (FIL-XXXXXX)
+    match /branchInvitations/{code} {
+      allow get: if isVerifiedUser() && isValidBranchInviteCode(code);
+      allow list: if isVerifiedUser() && existing().generalPastorUid == request.auth.uid;
+      allow create: if isVerifiedUser() &&
+        isValidBranchInviteCode(code) &&
+        isGeneralPastor() &&
+        isValidBranchInvitation(incoming(), code) &&
+        incoming().generalPastorUid == request.auth.uid &&
+        incoming().claimedByUid == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidBranchInviteCode(code) &&
+        isValidBranchInvitation(incoming(), code) &&
+        existing().claimedByUid == '' &&
+        incoming().claimedByUid == request.auth.uid &&
+        incoming().generalPastorUid == existing().generalPastorUid &&
+        incoming().branchId == existing().branchId &&
+        incoming().code == existing().code &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['claimedByUid', 'updatedAt']);
+      allow delete: if isVerifiedUser() &&
+        isValidBranchInviteCode(code) &&
+        isGeneralPastor() &&
+        existing().generalPastorUid == request.auth.uid;
+    }
+
     // 3. Network Members (Líneas Discipulares)
     match /members/{memberId} {
       allow get: if isVerifiedUser() && isValidId(memberId) && (
         resource == null ||
         existing().leaderUid == request.auth.uid ||
         ('linkedUid' in existing() && existing().linkedUid == request.auth.uid) ||
-        ('uplineUids' in existing() && request.auth.uid in existing().uplineUids)
+        ('uplineUids' in existing() && request.auth.uid in existing().uplineUids) ||
+        (isGeneralPastor() && 'generalPastorUid' in existing() && existing().generalPastorUid == request.auth.uid)
       );
       allow list: if isVerifiedUser() && (
         existing().leaderUid == request.auth.uid ||
         ('linkedUid' in existing() && existing().linkedUid == request.auth.uid) ||
-        ('uplineUids' in existing() && request.auth.uid in existing().uplineUids)
+        ('uplineUids' in existing() && request.auth.uid in existing().uplineUids) ||
+        ('generalPastorUid' in existing() && existing().generalPastorUid == request.auth.uid)
       );
       allow create: if isVerifiedUser() &&
         isValidId(memberId) &&
@@ -458,7 +683,7 @@ service cloud.firestore {
             existing().leaderUid == request.auth.uid &&
             (
               incoming().leadershipLevel == existing().leadershipLevel ||
-              isPastoralRole()
+              (isPastoralRole() && !(incoming().leadershipLevel in ['Pastor', 'Pastor de Filial']))
             ) &&
             (
               incoming().sponsorMemberId == existing().sponsorMemberId ||
@@ -484,15 +709,39 @@ service cloud.firestore {
             getAfter(/databases/$(database)/documents/invitations/$(existing().inviteCode)).data.claimedByUid == request.auth.uid &&
             incoming().diff(existing()).affectedKeys().hasOnly(['linkedUid', 'leadershipLevel', 'updatedAt'])
           ) ||
-          // Action 3: Pastor General and Pastor de Filial have special permission to modify leadershipLevel across their network
+          // Action 3: Pastor General and Pastor de Filial modify leadershipLevel or start/end timed test override (1, 3, or 5 min)
           (
-            exists(/databases/$(database)/documents/leaders/$(request.auth.uid)) &&
-            get(/databases/$(database)/documents/leaders/$(request.auth.uid)).data.leadershipLevel in ['Pastor', 'Pastor de Filial'] &&
+            isPastoralRole() &&
+            incoming().leadershipLevel in ['Oyente', 'Miembro', 'Discípulo', 'Líder de Línea', 'Líder Pastoral'] &&
             (
               existing().leaderUid == request.auth.uid ||
               ('uplineUids' in existing() && request.auth.uid in existing().uplineUids)
             ) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['leadershipLevel', 'updatedAt'])
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['leadershipLevel', 'updatedAt']) ||
+              (
+                incoming().diff(existing()).affectedKeys().hasOnly(['leadershipLevel', 'levelOverrideDurationMin', 'levelOverrideExpiresAtMs', 'updatedAt']) &&
+                incoming().levelOverrideDurationMin == 0 &&
+                incoming().levelOverrideExpiresAtMs == 0
+              ) ||
+              (
+                incoming().diff(existing()).affectedKeys().hasOnly(['leadershipLevel', 'levelOverrideDurationMin', 'levelOverrideStartedAt', 'levelOverrideExpiresAtMs', 'updatedAt']) &&
+                incoming().levelOverrideDurationMin in [1, 3, 5] &&
+                incoming().levelOverrideStartedAt == request.time &&
+                incoming().levelOverrideExpiresAtMs > 0
+              )
+            )
+          ) ||
+          // Action 4: Linked disciple automatically reverts an expired pastoral test override back to their monthly progress level
+          (
+            'linkedUid' in existing() && existing().linkedUid == request.auth.uid &&
+            'levelOverrideDurationMin' in existing() && existing().levelOverrideDurationMin in [1, 3, 5] &&
+            'levelOverrideStartedAt' in existing() && existing().levelOverrideStartedAt is timestamp &&
+            request.time >= existing().levelOverrideStartedAt + duration.value(existing().levelOverrideDurationMin, 'm') &&
+            incoming().levelOverrideDurationMin == 0 &&
+            incoming().levelOverrideExpiresAtMs == 0 &&
+            incoming().leadershipLevel in ['Oyente', 'Miembro', 'Discípulo', 'Líder de Línea', 'Líder Pastoral'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['leadershipLevel', 'levelOverrideDurationMin', 'levelOverrideExpiresAtMs', 'updatedAt'])
           )
         );
       allow delete: if isVerifiedUser() && isValidId(memberId) && existing().leaderUid == request.auth.uid;
@@ -505,6 +754,7 @@ service cloud.firestore {
         existing().leaderUid == request.auth.uid ||
         ('memberUid' in existing() && existing().memberUid == request.auth.uid) ||
         ('uplineUids' in existing() && request.auth.uid in existing().uplineUids) ||
+        (isGeneralPastor() && 'generalPastorUid' in existing() && existing().generalPastorUid == request.auth.uid) ||
         (
           exists(/databases/$(database)/documents/members/$(existing().memberId)) &&
           get(/databases/$(database)/documents/members/$(existing().memberId)).data.linkedUid == request.auth.uid
@@ -513,7 +763,8 @@ service cloud.firestore {
       allow list: if isVerifiedUser() && (
         existing().leaderUid == request.auth.uid ||
         ('memberUid' in existing() && existing().memberUid == request.auth.uid) ||
-        ('uplineUids' in existing() && request.auth.uid in existing().uplineUids)
+        ('uplineUids' in existing() && request.auth.uid in existing().uplineUids) ||
+        ('generalPastorUid' in existing() && existing().generalPastorUid == request.auth.uid)
       );
       allow create: if isVerifiedUser() &&
         isValidId(progressId) &&
@@ -559,7 +810,7 @@ service cloud.firestore {
           )
         ) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'audioDiarioCount', 'devocionalesCount', 'resumenLecturaDone', 'resumenLecturaTema', 'reunionSocialDone', 'memberUid', 'updatedAt'
+          'audioDiarioCount', 'devocionalesCount', 'resumenLecturaDone', 'resumenLecturaTema', 'reunionSocialDone', 'memberUid', 'uplineUids', 'updatedAt'
         ]);
       allow delete: if isVerifiedUser() && isValidId(progressId) && existing().leaderUid == request.auth.uid;
     }
@@ -569,11 +820,13 @@ service cloud.firestore {
       allow get: if isVerifiedUser() && isValidId(evidenceId) && (
         resource == null ||
         existing().leaderUid == request.auth.uid ||
-        ('uplineUids' in existing() && request.auth.uid in existing().uplineUids)
+        ('uplineUids' in existing() && request.auth.uid in existing().uplineUids) ||
+        (isGeneralPastor() && 'generalPastorUid' in existing() && existing().generalPastorUid == request.auth.uid)
       );
       allow list: if isVerifiedUser() && (
         existing().leaderUid == request.auth.uid ||
-        ('uplineUids' in existing() && request.auth.uid in existing().uplineUids)
+        ('uplineUids' in existing() && request.auth.uid in existing().uplineUids) ||
+        ('generalPastorUid' in existing() && existing().generalPastorUid == request.auth.uid)
       );
       allow create: if isVerifiedUser() &&
         isValidId(evidenceId) &&
@@ -587,6 +840,10 @@ service cloud.firestore {
             exists(/databases/$(database)/documents/members/$(incoming().memberId)) &&
             (
               get(/databases/$(database)/documents/members/$(incoming().memberId)).data.leaderUid == request.auth.uid ||
+              (
+                'linkedUid' in get(/databases/$(database)/documents/members/$(incoming().memberId)).data &&
+                get(/databases/$(database)/documents/members/$(incoming().memberId)).data.linkedUid == request.auth.uid
+              ) ||
               (
                 isPastoralRole() &&
                 'uplineUids' in get(/databases/$(database)/documents/members/$(incoming().memberId)).data &&
@@ -610,6 +867,10 @@ service cloud.firestore {
             (
               get(/databases/$(database)/documents/members/$(incoming().memberId)).data.leaderUid == request.auth.uid ||
               (
+                'linkedUid' in get(/databases/$(database)/documents/members/$(incoming().memberId)).data &&
+                get(/databases/$(database)/documents/members/$(incoming().memberId)).data.linkedUid == request.auth.uid
+              ) ||
+              (
                 isPastoralRole() &&
                 'uplineUids' in get(/databases/$(database)/documents/members/$(incoming().memberId)).data &&
                 request.auth.uid in get(/databases/$(database)/documents/members/$(incoming().memberId)).data.uplineUids
@@ -623,7 +884,7 @@ service cloud.firestore {
       allow delete: if isVerifiedUser() && isValidId(evidenceId) && existing().leaderUid == request.auth.uid;
     }
 
-    // 6. Invitation Codes for Non-Duplicating Member Linking
+    // 6. Invitation Codes for Non-Duplicating Member Linking (DDL-XXXXXX or FXX-XXXXXX)
     match /invitations/{code} {
       allow get: if isVerifiedUser() && isValidInviteCode(code);
       allow list: if isVerifiedUser() && existing().issuerUid == request.auth.uid;
@@ -687,11 +948,13 @@ service cloud.firestore {
       allow get: if isVerifiedUser() && isValidId(offeringId) && (
         resource == null ||
         existing().leaderUid == request.auth.uid ||
-        (isPastoralRole() && 'uplineUids' in existing() && request.auth.uid in existing().uplineUids)
+        (isPastoralRole() && 'uplineUids' in existing() && request.auth.uid in existing().uplineUids) ||
+        (isGeneralPastor() && 'generalPastorUid' in existing() && existing().generalPastorUid == request.auth.uid)
       );
       allow list: if isVerifiedUser() && (
         existing().leaderUid == request.auth.uid ||
-        ('uplineUids' in existing() && request.auth.uid in existing().uplineUids)
+        ('uplineUids' in existing() && request.auth.uid in existing().uplineUids) ||
+        ('generalPastorUid' in existing() && existing().generalPastorUid == request.auth.uid)
       );
       allow create: if isVerifiedUser() &&
         isValidId(offeringId) &&
@@ -706,9 +969,17 @@ service cloud.firestore {
       );
     }
 
-    // 9. Fund Distribution Percentages (Pastor General / Pastor de Filial only)
+    // 9. Fund Distribution Percentages (Pastor General / Pastor de Filial, observable by Pastor General for their filiales)
     match /fundSettings/{pastorUid} {
-      allow get: if isVerifiedUser() && isValidId(pastorUid) && request.auth.uid == pastorUid && isPastoralRole();
+      allow get: if isVerifiedUser() && isValidId(pastorUid) && (
+        (request.auth.uid == pastorUid && isPastoralRole()) ||
+        (
+          isGeneralPastor() &&
+          exists(/databases/$(database)/documents/leaders/$(pastorUid)) &&
+          'generalPastorUid' in get(/databases/$(database)/documents/leaders/$(pastorUid)).data &&
+          get(/databases/$(database)/documents/leaders/$(pastorUid)).data.generalPastorUid == request.auth.uid
+        )
+      );
       allow list: if false;
       allow create: if isVerifiedUser() &&
         isValidId(pastorUid) &&
@@ -765,6 +1036,43 @@ service cloud.firestore {
         existing().pastorUid == request.auth.uid;
     }
 
+    // 10b. Monthly Leadership Offering Pools (Bolsa mensual por nivel calificable, sin totales globales)
+    match /monthlyFundPools/{poolId} {
+      allow get: if isVerifiedUser() && isValidId(poolId) && (
+        resource == null ||
+        existing().pastorUid == request.auth.uid ||
+        (
+          exists(/databases/$(database)/documents/leaders/$(request.auth.uid)) &&
+          (
+            (
+              'uplineUids' in get(/databases/$(database)/documents/leaders/$(request.auth.uid)).data &&
+              existing().pastorUid in get(/databases/$(database)/documents/leaders/$(request.auth.uid)).data.uplineUids
+            ) ||
+            (
+              'sponsorLeaderUid' in get(/databases/$(database)/documents/leaders/$(request.auth.uid)).data &&
+              get(/databases/$(database)/documents/leaders/$(request.auth.uid)).data.sponsorLeaderUid == existing().pastorUid
+            )
+          )
+        )
+      );
+      allow list: if isVerifiedUser() && existing().pastorUid == request.auth.uid;
+      allow create: if isVerifiedUser() &&
+        isValidId(poolId) &&
+        isPastoralRole() &&
+        isValidMonthlyFundPool(incoming(), poolId) &&
+        incoming().pastorUid == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(poolId) &&
+        isPastoralRole() &&
+        isValidMonthlyFundPool(incoming(), poolId) &&
+        existing().pastorUid == request.auth.uid &&
+        incoming().pastorUid == existing().pastorUid &&
+        incoming().monthKey == existing().monthKey &&
+        incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
     // 11. Monthly Work Reports (Reportes de la Obra - Pastor General / Pastor de Filial only)
     match /workReports/{reportId} {
       allow get: if isVerifiedUser() &&
@@ -797,6 +1105,65 @@ service cloud.firestore {
         isValidId(reportId) &&
         isPastoralRole() &&
         existing().pastorUid == request.auth.uid;
+    }
+
+    // 12. Notifications & Line Announcements
+    match /notifications/{notificationId} {
+      allow get: if isVerifiedUser() && isValidId(notificationId) && (
+        resource == null ||
+        existing().recipientUid == request.auth.uid ||
+        existing().senderUid == request.auth.uid
+      );
+      allow list: if isVerifiedUser() && (
+        existing().recipientUid == request.auth.uid ||
+        existing().senderUid == request.auth.uid
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(notificationId) &&
+        isValidNotification(incoming()) &&
+        incoming().senderUid == request.auth.uid &&
+        incoming().read == false &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/members/$(incoming().recipientMemberId)) &&
+        'linkedUid' in get(/databases/$(database)/documents/members/$(incoming().recipientMemberId)).data &&
+        get(/databases/$(database)/documents/members/$(incoming().recipientMemberId)).data.linkedUid == incoming().recipientUid &&
+        (
+          get(/databases/$(database)/documents/members/$(incoming().recipientMemberId)).data.leaderUid == request.auth.uid ||
+          (
+            'uplineUids' in get(/databases/$(database)/documents/members/$(incoming().recipientMemberId)).data &&
+            request.auth.uid in get(/databases/$(database)/documents/members/$(incoming().recipientMemberId)).data.uplineUids
+          )
+        ) &&
+        (
+          incoming().type == 'leader_announcement' ||
+          (incoming().type == 'month_closure' && isPastoralRole())
+        );
+      allow update: if isVerifiedUser() &&
+        isValidId(notificationId) &&
+        isValidNotification(incoming()) &&
+        incoming().senderUid == existing().senderUid &&
+        incoming().recipientUid == existing().recipientUid &&
+        incoming().recipientMemberId == existing().recipientMemberId &&
+        incoming().type == existing().type &&
+        incoming().monthKey == existing().monthKey &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            existing().recipientUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['read', 'updatedAt'])
+          ) ||
+          (
+            existing().senderUid == request.auth.uid &&
+            existing().type == 'month_closure' &&
+            isPastoralRole()
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(notificationId) && (
+        existing().recipientUid == request.auth.uid ||
+        existing().senderUid == request.auth.uid
+      );
     }
   }
 }

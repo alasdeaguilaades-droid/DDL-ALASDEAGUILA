@@ -1,17 +1,25 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpRight,
   Award,
+  Bell,
   BookOpenCheck,
   Camera,
   Check,
+  CheckCheck,
   CircleDollarSign,
+  Clock,
+  FlaskConical,
   GitFork,
   Lock,
+  Megaphone,
   Plus,
   ShieldCheck,
+  Sparkles,
+  Trash2,
   Unlock,
   Users,
+  X,
 } from 'lucide-react';
 import {
   AppSection,
@@ -23,25 +31,31 @@ import {
   formatCurrency,
   formatLeadershipLevelLabel,
   formatMonthLabel,
+  formatRemainingCountdown,
   formatWeekLabel,
   FundDistributionPercentages,
   getComplianceStatus,
   getCurrentMonthKey,
   getLeaderOfferingPercentage,
   getLeadersSharingLevelCount,
+  getMemberTestOverrideRemainingMs,
   getMonthKeyFromWeekKey,
   getNextTierTarget,
   getQualifiedLevelFromMonthlyPoints,
   getRecentMonthKeys,
   isExemptLeadershipLevel,
+  isMemberTestOverrideConfigured,
   LEADER_OFFERING_TIERS,
   LEADERSHIP_LEVELS,
   LeaderMonthlyPayout,
   LeaderProfile,
   LeadershipLevel,
+  MEMBER_ASSIGNABLE_LEVELS,
   MonthClosure,
   MONTHLY_TARGETS,
+  MonthlyFundPool,
   NetworkMember,
+  NotificationItem,
   OfferingRecord,
   QUALIFICATION_TIERS,
   WEEKLY_TARGETS,
@@ -59,6 +73,7 @@ interface ExecutiveOverviewProps {
   closedMonths?: Map<string, MonthClosure>;
   offerings?: OfferingRecord[];
   ownPayouts?: LeaderMonthlyPayout[];
+  monthlyFundPools?: MonthlyFundPool[];
   fundDistribution?: FundDistributionPercentages;
   selectedWeek: string;
   recentWeeks: string[];
@@ -68,9 +83,20 @@ interface ExecutiveOverviewProps {
   onOpenNewEvidence: () => void;
   onOpenNewOffering: () => void;
   offeringNotice?: string | null;
+  onDismissOfferingNotice?: () => void;
+  announcementNotice?: string | null;
+  onDismissAnnouncementNotice?: () => void;
+  receivedNotifications?: NotificationItem[];
+  sentNotifications?: NotificationItem[];
+  onOpenNewAnnouncement?: () => void;
+  onMarkNotificationRead?: (id: string, read?: boolean) => Promise<void>;
+  onMarkAllNotificationsRead?: (ids: string[]) => Promise<void>;
+  onDeleteNotification?: (id: string) => Promise<void>;
   onApplyMemberLevels: (
     updates: { memberId: string; leadershipLevel: LeadershipLevel }[]
   ) => Promise<void>;
+  onOverrideMemberLevel?: (memberId: string, nextLevel: LeadershipLevel) => Promise<void>;
+  onFinishTestOverride?: (memberId: string) => Promise<void>;
   onApplyLeaderLevel: (nextLevel: LeadershipLevel) => Promise<void>;
   onToggleMonthClosure?: (
     monthKey: string,
@@ -89,6 +115,7 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
   closedMonths,
   offerings = [],
   ownPayouts = [],
+  monthlyFundPools = [],
   fundDistribution = DEFAULT_FUND_DISTRIBUTION,
   selectedWeek,
   recentWeeks,
@@ -98,7 +125,18 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
   onOpenNewEvidence,
   onOpenNewOffering,
   offeringNotice,
+  onDismissOfferingNotice,
+  announcementNotice,
+  onDismissAnnouncementNotice,
+  receivedNotifications = [],
+  sentNotifications = [],
+  onOpenNewAnnouncement,
+  onMarkNotificationRead,
+  onMarkAllNotificationsRead,
+  onDeleteNotification,
   onApplyMemberLevels,
+  onOverrideMemberLevel,
+  onFinishTestOverride,
   onApplyLeaderLevel,
   onToggleMonthClosure,
 }) => {
@@ -110,9 +148,18 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
     for (const log of ownProgressLogs) {
       set.add(getMonthKeyFromWeekKey(log.weekKey));
     }
+    for (const off of offerings) {
+      if (off.monthKey) set.add(off.monthKey);
+    }
+    for (const p of ownPayouts) {
+      if (p.monthKey) set.add(p.monthKey);
+    }
+    for (const pool of monthlyFundPools) {
+      if (pool.monthKey) set.add(pool.monthKey);
+    }
     set.add(getMonthKeyFromWeekKey(selectedWeek));
     return Array.from(set).sort((a, b) => b.localeCompare(a));
-  }, [progressLogs, ownProgressLogs, selectedWeek]);
+  }, [progressLogs, ownProgressLogs, offerings, ownPayouts, monthlyFundPools, selectedWeek]);
 
   const [selectedMonth, setSelectedMonth] = useState<string>(() =>
     getMonthKeyFromWeekKey(selectedWeek)
@@ -128,8 +175,30 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
     { memberId: string; leadershipLevel: LeadershipLevel }[]
   >([]);
   const [appliedNotice, setAppliedNotice] = useState<string | null>(null);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [notifTab, setNotifTab] = useState<'received' | 'sent'>('received');
+  const [markingAllNotifs, setMarkingAllNotifs] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const canPastoralOverride = isExemptLeadershipLevel(leader.leadershipLevel);
+  const canMakeAnnouncement = members.length > 0;
+  const hasActiveTestOverrides = useMemo(
+    () =>
+      Boolean(ownMemberRecord && isMemberTestOverrideConfigured(ownMemberRecord)) ||
+      members.some((m) => isMemberTestOverrideConfigured(m)),
+    [ownMemberRecord, members]
+  );
+
+  useEffect(() => {
+    if (!hasActiveTestOverrides) return;
+    setNowMs(Date.now());
+    const id = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [hasActiveTestOverrides]);
+  const unreadNotifications = useMemo(
+    () => receivedNotifications.filter((n) => !n.read),
+    [receivedNotifications]
+  );
   const currentMonthKey = getCurrentMonthKey();
   const selectedMonthClosure = closedMonths?.get(selectedMonth);
   const isSelectedMonthClosed = Boolean(selectedMonthClosure);
@@ -334,7 +403,9 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
       for (const ev of monthEvidences) {
         const matches =
           ev.memberId === member.id ||
-          (ev.memberId === 'GENERAL' && ev.leaderUid === member.leaderUid) ||
+          (!member.linkedUid &&
+            ev.memberId === 'GENERAL' &&
+            ev.leaderUid === member.leaderUid) ||
           (Boolean(member.linkedUid) &&
             ev.memberId === 'GENERAL' &&
             ev.leaderUid === member.linkedUid);
@@ -448,25 +519,36 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
 
   const ownMonthlyStanding = useMemo(() => {
     if (!ownMemberRecord) return null;
-    const logs = ownProgressLogs.filter(
-      (l) => getMonthKeyFromWeekKey(l.weekKey) === selectedMonth
-    );
+    const weekMap = new Map<string, WeeklyProgress>();
+    for (const l of progressLogs) {
+      if (l.memberId === ownMemberRecord.id && getMonthKeyFromWeekKey(l.weekKey) === selectedMonth) {
+        weekMap.set(l.weekKey, l);
+      }
+    }
+    for (const l of ownProgressLogs) {
+      if (getMonthKeyFromWeekKey(l.weekKey) === selectedMonth) {
+        weekMap.set(l.weekKey, l);
+      }
+    }
+
     let audios = 0;
     let devocionales = 0;
     let resumenes = 0;
     let sociales = 0;
-    for (const l of logs) {
+    weekMap.forEach((l) => {
       audios += l.audioDiarioCount;
       devocionales += l.devocionalesCount;
       if (l.resumenLecturaDone) resumenes += 1;
       if (l.reunionSocialDone) sociales += 1;
-    }
+    });
 
     const ownSeenIds = new Set<string>();
     for (const ev of monthEvidences) {
       if (
         ev.memberId === ownMemberRecord.id ||
-        (ev.memberId === 'GENERAL' && ev.leaderUid === leader.uid)
+        (ev.memberId === 'GENERAL' &&
+          (ev.leaderUid === leader.uid ||
+            (Boolean(ownMemberRecord.linkedUid) && ev.leaderUid === ownMemberRecord.linkedUid)))
       ) {
         ownSeenIds.add(ev.id);
       }
@@ -495,7 +577,7 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
       projectedLevel,
       nextTarget: getNextTierTarget(pts.totalPoints),
     };
-  }, [ownMemberRecord, ownProgressLogs, monthEvidences, leader.uid, selectedMonth]);
+  }, [ownMemberRecord, ownProgressLogs, progressLogs, monthEvidences, leader.uid, selectedMonth]);
 
   const lineBreakdown = useMemo(() => {
     const groups = new Map<string, NetworkMember[]>();
@@ -551,17 +633,24 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
 
   const levelDistribution = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const lvl of LEADERSHIP_LEVELS) {
+    for (const lvl of MEMBER_ASSIGNABLE_LEVELS) {
       counts.set(lvl, 0);
     }
+    const rowByMemberId = new Map(monthlyQualificationRows.map((r) => [r.member.id, r]));
     for (const m of members) {
-      counts.set(m.leadershipLevel, (counts.get(m.leadershipLevel) || 0) + 1);
+      if (isExemptLeadershipLevel(m.leadershipLevel)) continue;
+      const isTestActive =
+        isMemberTestOverrideConfigured(m) && selectedMonth === currentMonthKey;
+      const effectiveLvl = isTestActive
+        ? m.leadershipLevel
+        : rowByMemberId.get(m.id)?.qualifiedLevel ?? m.leadershipLevel;
+      counts.set(effectiveLvl, (counts.get(effectiveLvl) || 0) + 1);
     }
-    return LEADERSHIP_LEVELS.map((lvl) => ({
+    return MEMBER_ASSIGNABLE_LEVELS.map((lvl) => ({
       level: lvl,
       count: counts.get(lvl) || 0,
     }));
-  }, [members]);
+  }, [members, monthlyQualificationRows, selectedMonth, currentMonthKey]);
 
   const handleApplySingleMember = async (
     memberId: string,
@@ -587,6 +676,10 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
     nextLevel: LeadershipLevel
   ) => {
     if (nextLevel === member.leadershipLevel) return;
+    if (onOverrideMemberLevel) {
+      await onOverrideMemberLevel(member.id, nextLevel);
+      return;
+    }
     setOverridingId(member.id);
     setAppliedNotice(null);
     try {
@@ -625,8 +718,8 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
       setConfirmBulkClosure(false);
       setAppliedNotice(
         pendingMemberUpdates.length > 0
-          ? `Cierre de ${formatMonthLabel(selectedMonth)} aplicado: se actualizaron ${pendingMemberUpdates.length} niveles, se cerró el registro mensual y se generó el Reporte de la Obra.`
-          : `Mes ${formatMonthLabel(selectedMonth)} cerrado oficialmente y Reporte de la Obra almacenado.`
+          ? `Cierre de ${formatMonthLabel(selectedMonth)} aplicado: se actualizaron ${pendingMemberUpdates.length} niveles, se cerró el registro mensual, se generó el Reporte de la Obra y se notificó a las líneas discipulares.`
+          : `Mes ${formatMonthLabel(selectedMonth)} cerrado oficialmente, Reporte de la Obra almacenado y notificaciones enviadas a las líneas discipulares.`
       );
     } finally {
       setApplyingBulk(false);
@@ -686,27 +779,131 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
   );
 
   const leaderOfferingSummary = useMemo(() => {
+    const isOwnTestActive = Boolean(
+      ownMemberRecord &&
+        isMemberTestOverrideConfigured(ownMemberRecord) &&
+        selectedMonth === currentMonthKey
+    );
     const effectiveLevel: LeadershipLevel = isExemptLeadershipLevel(leader.leadershipLevel)
       ? leader.leadershipLevel
-      : ownMemberRecord?.leadershipLevel ?? leader.leadershipLevel;
+      : ownMemberRecord
+        ? isOwnTestActive
+          ? ownMemberRecord.leadershipLevel
+          : ownMonthlyStanding?.projectedLevel ?? ownMemberRecord.leadershipLevel
+        : leaderQualification.projectedLevel;
 
-    // Non-pastoral view: strictly personal monthly payout record synced by Pastor / Pastor de Filial
+    // Non-pastoral view: compute strictly personal share from upline MonthlyFundPool or published LeaderMonthlyPayout
     if (!canPastoralOverride) {
+      const baseLevelPct = getLeaderOfferingPercentage(effectiveLevel, fundDistribution);
+      const emptyTierRows: {
+        level: LeadershipLevel;
+        description: string;
+        levelPct: number;
+        countInLevel: number;
+        sharingCount: number;
+        isSharedPastoral: boolean;
+        poolAmount: number;
+        perLeaderAmount: number;
+        shareOfLevelPct: number;
+        effectiveFundPct: number;
+        isCurrent: boolean;
+      }[] = [];
+
       const matchingPayouts = ownPayouts
         .filter((p) => p.monthKey === selectedMonth)
         .sort((a, b) => (b.updatedAt?.seconds || 0) - (a.updatedAt?.seconds || 0));
-      const latestPayout = matchingPayouts[0] || null;
-      const levelPct =
-        latestPayout?.levelPct ?? getLeaderOfferingPercentage(effectiveLevel, fundDistribution);
+
+      const exactPayout =
+        matchingPayouts
+          .filter((p) => p.leadershipLevel === effectiveLevel)
+          .sort(
+            (a, b) =>
+              (Number(b.amount) > 0 ? 1 : 0) - (Number(a.amount) > 0 ? 1 : 0) ||
+              (b.updatedAt?.seconds || 0) - (a.updatedAt?.seconds || 0)
+          )[0] || null;
+
+      const getPoolSlice = (pool: MonthlyFundPool) => {
+        if (effectiveLevel === 'Líder de Línea') {
+          return {
+            pct: Number(pool.lineLeaderPct) || baseLevelPct,
+            poolAmount: Number(pool.lineLeaderPool) || 0,
+            baseCount: Number(pool.lineLeaderCount) || 0,
+          };
+        }
+        if (effectiveLevel === 'Líder Pastoral') {
+          return {
+            pct: Number(pool.pastoralLeaderPct) || baseLevelPct,
+            poolAmount: Number(pool.pastoralLeaderPool) || 0,
+            baseCount: Number(pool.pastoralLeaderCount) || 0,
+          };
+        }
+        return { pct: baseLevelPct, poolAmount: 0, baseCount: 0 };
+      };
+
+      const matchingPools = monthlyFundPools
+        .filter((pool) => pool.monthKey === selectedMonth)
+        .sort((a, b) => {
+          const sa = getPoolSlice(a).poolAmount;
+          const sb = getPoolSlice(b).poolAmount;
+          return (
+            (sb > 0 ? 1 : 0) - (sa > 0 ? 1 : 0) ||
+            sb - sa ||
+            (b.updatedAt?.seconds || 0) - (a.updatedAt?.seconds || 0)
+          );
+        });
+
+      const bestPool = matchingPools[0] || null;
+      const bestSlice = bestPool ? getPoolSlice(bestPool) : null;
+
+      let resolvedAmount = 0;
+      let resolvedLevelPct = baseLevelPct;
+      let resolvedSharePct = baseLevelPct > 0 ? 100 : 0;
+      let resolvedEffectiveFundPct = baseLevelPct;
+      let resolvedLeadersCount = 1;
+      let hasPublishedPayout = false;
+
+      if (baseLevelPct === 0) {
+        hasPublishedPayout = true;
+      } else if (bestPool && bestSlice && (bestSlice.poolAmount > 0 || !exactPayout || exactPayout.amount === 0)) {
+        const payoutFromPoolPastor = matchingPayouts.find(
+          (p) => p.pastorUid === bestPool.pastorUid
+        );
+        const alreadyCountedAtLevel = Boolean(
+          payoutFromPoolPastor && payoutFromPoolPastor.leadershipLevel === effectiveLevel
+        );
+        const changedFromAnotherLevel = Boolean(
+          payoutFromPoolPastor && payoutFromPoolPastor.leadershipLevel !== effectiveLevel
+        );
+        const sharingCount = alreadyCountedAtLevel
+          ? Math.max(1, bestSlice.baseCount)
+          : changedFromAnotherLevel
+            ? Math.max(1, bestSlice.baseCount + 1)
+            : Math.max(1, bestSlice.baseCount);
+
+        resolvedLevelPct = bestSlice.pct;
+        resolvedLeadersCount = sharingCount;
+        resolvedAmount = Math.round((bestSlice.poolAmount / sharingCount) * 100) / 100;
+        resolvedSharePct = Math.round((100 / sharingCount) * 10) / 10;
+        resolvedEffectiveFundPct = Math.round((bestSlice.pct / sharingCount) * 10) / 10;
+        hasPublishedPayout = true;
+      } else if (exactPayout) {
+        resolvedLevelPct = exactPayout.levelPct;
+        resolvedSharePct = exactPayout.shareOfLevelPct;
+        resolvedEffectiveFundPct = exactPayout.effectiveFundPct;
+        resolvedLeadersCount = exactPayout.leadersInLevelCount;
+        resolvedAmount = exactPayout.amount;
+        hasPublishedPayout = true;
+      }
 
       return {
         effectiveLevel,
-        hasPublishedPayout: Boolean(latestPayout),
-        levelPct,
-        shareOfLevelPct: latestPayout?.shareOfLevelPct ?? (levelPct > 0 ? 100 : 0),
-        effectiveFundPct: latestPayout?.effectiveFundPct ?? levelPct,
-        leadersInLevelCount: latestPayout?.leadersInLevelCount ?? 1,
-        amount: latestPayout?.amount ?? 0,
+        isTestActive: isOwnTestActive,
+        hasPublishedPayout,
+        levelPct: resolvedLevelPct,
+        shareOfLevelPct: resolvedSharePct,
+        effectiveFundPct: resolvedEffectiveFundPct,
+        leadersInLevelCount: resolvedLeadersCount,
+        amount: resolvedAmount,
         totalGeneral: 0,
         offeringsCount: 0,
         fundBreakdown: null as null | {
@@ -721,35 +918,36 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
           pastorPoolPct: number;
           pastorPoolAmount: number;
         },
-        tierRows: [] as {
-          level: LeadershipLevel;
-          description: string;
-          levelPct: number;
-          countInLevel: number;
-          sharingCount: number;
-          isSharedPastoral: boolean;
-          poolAmount: number;
-          perLeaderAmount: number;
-          shareOfLevelPct: number;
-          effectiveFundPct: number;
-          isCurrent: boolean;
-        }[],
+        tierRows: emptyTierRows,
       };
     }
 
-    // Pastoral view: full calculation across active members per leadership level
+    // Pastoral view: full calculation across active members per leadership level (based on monthly progress / active test)
     const totalGeneral =
       Math.round(
         monthOfferings.reduce((sum, item) => sum + (Number(item.amount) || 0), 0) * 100
       ) / 100;
 
+    const rowByMemberId = new Map(monthlyQualificationRows.map((r) => [r.member.id, r]));
     const countsByLevel = new Map<LeadershipLevel, number>();
     for (const m of activeMembers) {
-      countsByLevel.set(m.leadershipLevel, (countsByLevel.get(m.leadershipLevel) || 0) + 1);
+      if (isExemptLeadershipLevel(m.leadershipLevel)) continue;
+      const isTestActive =
+        isMemberTestOverrideConfigured(m) && selectedMonth === currentMonthKey;
+      const memberLevel: LeadershipLevel = isTestActive
+        ? m.leadershipLevel
+        : rowByMemberId.get(m.id)?.qualifiedLevel ?? m.leadershipLevel;
+      countsByLevel.set(memberLevel, (countsByLevel.get(memberLevel) || 0) + 1);
     }
     countsByLevel.set(effectiveLevel, (countsByLevel.get(effectiveLevel) || 0) + 1);
 
-    const tierRows = LEADER_OFFERING_TIERS.map((tier) => {
+    const visibleTiers = LEADER_OFFERING_TIERS.filter((tier) =>
+      effectiveLevel === 'Pastor de Filial'
+        ? tier.level !== 'Pastor'
+        : tier.level !== 'Pastor de Filial'
+    );
+
+    const tierRows = visibleTiers.map((tier) => {
       const levelPct = getLeaderOfferingPercentage(tier.level, fundDistribution);
       const countInLevel = countsByLevel.get(tier.level) || 0;
       const sharingCount = getLeadersSharingLevelCount(tier.level, countsByLevel);
@@ -765,7 +963,7 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
         levelPct,
         countInLevel,
         sharingCount,
-        isSharedPastoral: tier.level === 'Pastor' || tier.level === 'Pastor de Filial',
+        isSharedPastoral: false,
         poolAmount: alloc.poolAmount,
         perLeaderAmount: alloc.perLeaderAmount,
         shareOfLevelPct: alloc.shareOfLevelPct,
@@ -783,6 +981,7 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
 
     return {
       effectiveLevel,
+      isTestActive: isOwnTestActive,
       hasPublishedPayout: true,
       levelPct: myRow?.levelPct ?? getLeaderOfferingPercentage(effectiveLevel, fundDistribution),
       shareOfLevelPct: myRow?.shareOfLevelPct ?? 100,
@@ -809,7 +1008,12 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
     canPastoralOverride,
     leader.leadershipLevel,
     ownMemberRecord,
+    ownMonthlyStanding,
+    leaderQualification.projectedLevel,
+    monthlyQualificationRows,
+    currentMonthKey,
     ownPayouts,
+    monthlyFundPools,
     monthOfferings,
     activeMembers,
     fundDistribution,
@@ -830,6 +1034,21 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
   }
 
   const globalStatus = getComplianceStatus(monthlyEducationalStats.globalPct);
+  const displayedAchievedLevel: LeadershipLevel = leaderQualification.exempt
+    ? leader.leadershipLevel
+    : ownMemberRecord && ownMonthlyStanding
+      ? ownMonthlyStanding.projectedLevel
+      : leaderQualification.projectedLevel;
+
+  const formatNotifDate = (ts?: { seconds: number }): string => {
+    if (!ts || typeof ts.seconds !== 'number') return 'Reciente';
+    return new Date(ts.seconds * 1000).toLocaleDateString('es-ES', {
+      day: '2-digit',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  };
 
   return (
     <div className="space-y-6">
@@ -849,6 +1068,39 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setNotifTab('received');
+              setNotificationsOpen(true);
+            }}
+            aria-label="Abrir notificaciones"
+            className="relative inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <Bell className="w-4 h-4 text-[#0B1136]" />
+            <span className="hidden sm:inline">Notificaciones</span>
+            {unreadNotifications.length > 0 && (
+              <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 text-[10px] font-mono font-bold text-white bg-red-600 rounded-full">
+                {unreadNotifications.length > 99 ? '99+' : unreadNotifications.length}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            disabled={!canMakeAnnouncement}
+            onClick={() => onOpenNewAnnouncement?.()}
+            title={
+              canMakeAnnouncement
+                ? 'Enviar un aviso a los discípulos bajo tu línea'
+                : 'Agrega al menos una persona bajo tu línea discipular para habilitar los avisos'
+            }
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap cursor-pointer"
+          >
+            <Megaphone className="w-4 h-4" />
+            Hacer un aviso
+          </button>
+
           <button
             type="button"
             onClick={() => onNavigate('education')}
@@ -876,10 +1128,64 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
         </div>
       </section>
 
+      {unreadNotifications.length > 0 && (
+        <div className="p-3.5 rounded-xl border border-blue-200 bg-blue-50/80 text-xs text-blue-950 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Bell className="w-4 h-4 text-[#0B1136] shrink-0" />
+            <span className="truncate">
+              Tienes <strong>{unreadNotifications.length}</strong>{' '}
+              {unreadNotifications.length === 1 ? 'notificación nueva' : 'notificaciones nuevas'}
+              {unreadNotifications[0]?.title ? `: "${unreadNotifications[0].title}"` : '.'}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setNotifTab('received');
+              setNotificationsOpen(true);
+            }}
+            className="px-3 py-1.5 bg-[#0B1136] text-white font-semibold rounded-md hover:bg-blue-950 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Ver notificaciones
+          </button>
+        </div>
+      )}
+
       {offeringNotice && (
-        <div className="p-3.5 rounded-lg border border-emerald-200 bg-emerald-50 text-xs font-medium text-emerald-800 flex items-center gap-2">
-          <Check className="w-4 h-4 shrink-0" />
-          <span>{offeringNotice}</span>
+        <div className="p-3.5 rounded-lg border border-emerald-200 bg-emerald-50 text-xs font-medium text-emerald-800 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Check className="w-4 h-4 shrink-0" />
+            <span>{offeringNotice}</span>
+          </div>
+          {onDismissOfferingNotice && (
+            <button
+              type="button"
+              onClick={onDismissOfferingNotice}
+              aria-label="Cerrar alerta"
+              className="p-1 text-emerald-700 hover:text-emerald-950 rounded cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      )}
+
+      {announcementNotice && (
+        <div className="p-3.5 rounded-lg border border-emerald-200 bg-emerald-50 text-xs font-medium text-emerald-800 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Megaphone className="w-4 h-4 shrink-0" />
+            <span>{announcementNotice}</span>
+          </div>
+          {onDismissAnnouncementNotice && (
+            <button
+              type="button"
+              onClick={onDismissAnnouncementNotice}
+              aria-label="Cerrar alerta"
+              className="p-1 text-emerald-700 hover:text-emerald-950 rounded cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
       )}
 
@@ -1108,9 +1414,9 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
           <div className="mx-6 mt-4 p-3.5 rounded-lg border border-blue-200 bg-blue-50/70 text-xs text-blue-950 flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-[#0B1136] shrink-0" />
             <span>
-              <strong>Permiso Pastoral activo:</strong> Puedes modificar o revertir manualmente el
-              nivel de cualquier miembro de tu red en <em>Nivel Actual</em>, y cargar evidencias o
-              ajustar registros incluso después del cierre de mes.
+              <strong>Permiso Pastoral activo:</strong> El ajuste manual en <em>Nivel Actual</em> se
+              utiliza únicamente para pruebas temporales (1, 3 o 5 minutos) y al concluir restaura
+              el nivel del discípulo según su progreso del mes.
             </span>
           </div>
         )}
@@ -1134,36 +1440,6 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
           </div>
         )}
 
-        {/* Personal Linked Record Monthly Summary (for invited leaders) */}
-        {ownMemberRecord && ownMonthlyStanding && (
-          <div className="mx-6 mt-4 p-4 rounded-lg border border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-xs">
-            <div className="space-y-1">
-              <div className="font-semibold text-slate-900">
-                Tu Ficha Personal en Línea ({ownMemberRecord.lineName}) · Nivel oficial asignado:{' '}
-                {formatLeadershipLevelLabel(ownMemberRecord.leadershipLevel)}
-              </div>
-              <div className="font-mono tabular-nums text-slate-600">
-                Audios {ownMonthlyStanding.audios}/{MONTHLY_TARGETS.AUDIOS} · Dev{' '}
-                {ownMonthlyStanding.devocionales}/{MONTHLY_TARGETS.DEVOCIONALES} · Lect{' '}
-                {ownMonthlyStanding.resumenes}/{MONTHLY_TARGETS.RESUMENES} · Soc{' '}
-                {ownMonthlyStanding.sociales}/{MONTHLY_TARGETS.REUNIONES_SOCIALES} · Fotos{' '}
-                {ownMonthlyStanding.evidencias}/{MONTHLY_TARGETS.EVIDENCIAS}
-              </div>
-            </div>
-            <div className="text-left sm:text-right shrink-0">
-              <div className="font-mono font-bold tabular-nums text-slate-900">
-                {ownMonthlyStanding.totalPoints} / {MONTHLY_TARGETS.MAX_POINTS} pts
-              </div>
-              <div className="text-slate-600">
-                Proyectado:{' '}
-                <span className="font-semibold text-[#0B1136]">
-                  {formatLeadershipLevelLabel(ownMonthlyStanding.projectedLevel)}
-                </span>
-              </div>
-            </div>
-          </div>
-        )}
-
         {/* Leader Qualification Summary + 5-Tier Reference Scale */}
         <div className="p-6 grid grid-cols-1 lg:grid-cols-12 gap-6 border-b border-slate-200">
           {/* Leader Personal Monthly Standing */}
@@ -1172,69 +1448,169 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
               Tu Nivel de Liderazgo ({formatMonthLabel(selectedMonth)})
             </div>
 
-            <div className="space-y-1">
-              <div className="text-2xl font-bold text-slate-900">
-                {formatLeadershipLevelLabel(leader.leadershipLevel)}
-              </div>
-              {leaderQualification.exempt ? (
-                <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-800">
-                  <ShieldCheck className="w-4 h-4 shrink-0" />
-                  <span>
-                    Exento de calificación mensual por puntos (Pastor de Filial / Pastor General)
-                  </span>
+            {leaderQualification.exempt ? (
+              <>
+                <div className="space-y-1">
+                  <div className="text-2xl font-bold text-slate-900">
+                    {formatLeadershipLevelLabel(leader.leadershipLevel)}
+                  </div>
+                  <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-800">
+                    <ShieldCheck className="w-4 h-4 shrink-0" />
+                    <span>
+                      Exento de calificación mensual por puntos (Pastor de Filial / Pastor General)
+                    </span>
+                  </div>
                 </div>
-              ) : (
-                <div className="text-xs text-slate-600">
-                  Nivel proyectado por desempeño de red:{' '}
-                  <span className="font-semibold text-slate-900">
+
+                <div className="space-y-1.5 pt-1">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-slate-600">Promedio mensual de puntos de tu red</span>
+                    <span className="font-mono font-semibold tabular-nums text-slate-900">
+                      {leaderQualification.avgMonthlyPoints} / {MONTHLY_TARGETS.MAX_POINTS} pts
+                    </span>
+                  </div>
+                  <div className="h-2.5 w-full bg-slate-100 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-[#0B1136] rounded-full transition-all duration-300"
+                      style={{
+                        width: `${Math.min(100, leaderQualification.avgMonthlyPoints)}%`,
+                      }}
+                    />
+                  </div>
+                  <div className="text-xs text-slate-500 font-mono tabular-nums">
+                    Evidencias del mes: {monthEvidenceTotals.totalPhotos} fotos totales (
+                    {monthEvidenceTotals.devCaptures} devocional · {monthEvidenceTotals.socialPhotos}{' '}
+                    social)
+                  </div>
+                </div>
+              </>
+            ) : ownMemberRecord && ownMonthlyStanding ? (
+              <>
+                <div className="space-y-1">
+                  <div className="text-xs font-medium text-[#0B1136]">
+                    Nivel alcanzado según tu progreso del mes
+                  </div>
+                  <div className="text-2xl font-bold text-slate-900">
+                    {formatLeadershipLevelLabel(ownMonthlyStanding.projectedLevel)}
+                  </div>
+                  <div className="text-xs text-slate-600">
+                    Línea: <strong className="text-slate-800">{ownMemberRecord.lineName}</strong> ·
+                    Nivel oficial asignado:{' '}
+                    <strong className="text-slate-800">
+                      {formatLeadershipLevelLabel(ownMemberRecord.leadershipLevel)}
+                    </strong>
+                  </div>
+                  {isMemberTestOverrideConfigured(ownMemberRecord) && (
+                    <div className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-blue-200 bg-blue-50 text-[11px] font-medium text-blue-950">
+                      <FlaskConical className="w-3.5 h-3.5 text-[#0B1136] shrink-0" />
+                      <span>
+                        Nivel de prueba temporal activo (
+                        <span className="font-mono font-bold">
+                          {formatRemainingCountdown(
+                            getMemberTestOverrideRemainingMs(ownMemberRecord, nowMs)
+                          )}
+                        </span>{' '}
+                        rest.) · Al concluir volverá a tu nivel del mes
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-1.5 pt-1">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-slate-600">Tu puntuación personal del mes</span>
+                    <span className="font-mono font-semibold tabular-nums text-slate-900">
+                      {ownMonthlyStanding.totalPoints} / {MONTHLY_TARGETS.MAX_POINTS} pts
+                    </span>
+                  </div>
+                  <div className="h-2.5 w-full bg-slate-100 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-[#0B1136] rounded-full transition-all duration-300"
+                      style={{
+                        width: `${Math.min(100, ownMonthlyStanding.totalPoints)}%`,
+                      }}
+                    />
+                  </div>
+                  <div className="text-xs text-slate-600 font-mono tabular-nums">
+                    Audios {ownMonthlyStanding.audios}/{MONTHLY_TARGETS.AUDIOS} · Dev{' '}
+                    {ownMonthlyStanding.devocionales}/{MONTHLY_TARGETS.DEVOCIONALES} · Lect{' '}
+                    {ownMonthlyStanding.resumenes}/{MONTHLY_TARGETS.RESUMENES} · Soc{' '}
+                    {ownMonthlyStanding.sociales}/{MONTHLY_TARGETS.REUNIONES_SOCIALES} · Fotos{' '}
+                    {ownMonthlyStanding.evidencias}/{MONTHLY_TARGETS.EVIDENCIAS}
+                  </div>
+                  {ownMonthlyStanding.nextTarget.nextLevel ? (
+                    <div className="text-xs text-slate-500 font-mono tabular-nums">
+                      Faltan {ownMonthlyStanding.nextTarget.pointsRemaining} pts para alcanzar{' '}
+                      {ownMonthlyStanding.nextTarget.nextLevel}
+                    </div>
+                  ) : (
+                    <div className="text-xs font-medium text-emerald-700">
+                      ¡Alcanzaste el nivel máximo calificable por puntos!
+                    </div>
+                  )}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="space-y-1">
+                  <div className="text-xs font-medium text-[#0B1136]">
+                    Nivel alcanzado según tu progreso del mes
+                  </div>
+                  <div className="text-2xl font-bold text-slate-900">
                     {formatLeadershipLevelLabel(leaderQualification.projectedLevel)}
-                  </span>
+                  </div>
+                  <div className="text-xs text-slate-600">
+                    Nivel actual en perfil:{' '}
+                    <span className="font-semibold text-slate-900">
+                      {formatLeadershipLevelLabel(leader.leadershipLevel)}
+                    </span>
+                  </div>
                 </div>
-              )}
-            </div>
 
-            <div className="space-y-1.5 pt-1">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-slate-600">Promedio mensual de puntos de tu red</span>
-                <span className="font-mono font-semibold tabular-nums text-slate-900">
-                  {leaderQualification.avgMonthlyPoints} / {MONTHLY_TARGETS.MAX_POINTS} pts
-                </span>
-              </div>
-              <div className="h-2.5 w-full bg-slate-100 rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-[#0B1136] rounded-full transition-all duration-300"
-                  style={{
-                    width: `${Math.min(100, leaderQualification.avgMonthlyPoints)}%`,
-                  }}
-                />
-              </div>
-              <div className="text-xs text-slate-500 font-mono tabular-nums">
-                Evidencias del mes: {monthEvidenceTotals.totalPhotos} fotos totales (
-                {monthEvidenceTotals.devCaptures} devocional · {monthEvidenceTotals.socialPhotos}{' '}
-                social)
-              </div>
-              {!leaderQualification.exempt && leaderQualification.nextTarget.nextLevel && (
-                <div className="text-xs text-slate-500 font-mono tabular-nums">
-                  Faltan {leaderQualification.nextTarget.pointsRemaining} pts para alcanzar{' '}
-                  {leaderQualification.nextTarget.nextLevel}
+                <div className="space-y-1.5 pt-1">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-slate-600">Promedio mensual de puntos de tu red</span>
+                    <span className="font-mono font-semibold tabular-nums text-slate-900">
+                      {leaderQualification.avgMonthlyPoints} / {MONTHLY_TARGETS.MAX_POINTS} pts
+                    </span>
+                  </div>
+                  <div className="h-2.5 w-full bg-slate-100 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-[#0B1136] rounded-full transition-all duration-300"
+                      style={{
+                        width: `${Math.min(100, leaderQualification.avgMonthlyPoints)}%`,
+                      }}
+                    />
+                  </div>
+                  <div className="text-xs text-slate-500 font-mono tabular-nums">
+                    Evidencias del mes: {monthEvidenceTotals.totalPhotos} fotos totales (
+                    {monthEvidenceTotals.devCaptures} devocional · {monthEvidenceTotals.socialPhotos}{' '}
+                    social)
+                  </div>
+                  {leaderQualification.nextTarget.nextLevel && (
+                    <div className="text-xs text-slate-500 font-mono tabular-nums">
+                      Faltan {leaderQualification.nextTarget.pointsRemaining} pts para alcanzar{' '}
+                      {leaderQualification.nextTarget.nextLevel}
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
 
-            {leaderQualification.needsUpdate && !isSelectedMonthClosed && (
-              <button
-                type="button"
-                disabled={applyingLeader}
-                onClick={() => void handleApplyLeaderUpdate()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#0B1136] bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors cursor-pointer"
-              >
-                <Check className="w-3.5 h-3.5" />
-                {applyingLeader
-                  ? 'Actualizando...'
-                  : `Actualizar mi nivel a ${formatLeadershipLevelLabel(
-                      leaderQualification.projectedLevel
-                    )}`}
-              </button>
+                {leaderQualification.needsUpdate && !isSelectedMonthClosed && (
+                  <button
+                    type="button"
+                    disabled={applyingLeader}
+                    onClick={() => void handleApplyLeaderUpdate()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#0B1136] bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors cursor-pointer"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    {applyingLeader
+                      ? 'Actualizando...'
+                      : `Actualizar mi nivel a ${formatLeadershipLevelLabel(
+                          leaderQualification.projectedLevel
+                        )}`}
+                  </button>
+                )}
+              </>
             )}
           </div>
 
@@ -1245,28 +1621,52 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
                 Escalafón Mensual (100 pts: 90% Modelo + 10% Fotos)
               </span>
               <span className="text-slate-500 font-mono">
-                30 audios · 12 dev (3/sem) · 4 resúmenes (1/sem) · 4 sociales (1/sem) · {MONTHLY_TARGETS.EVIDENCIAS} fotos
+                30 audios · 12 dev (3/sem) · 4 resúmenes (1/sem) · 4 sociales (1/sem) ·{' '}
+                {MONTHLY_TARGETS.EVIDENCIAS} fotos
               </span>
             </div>
 
             <div className="divide-y divide-slate-200 border border-slate-200 rounded-lg overflow-hidden text-xs">
-              {QUALIFICATION_TIERS.map((tier) => (
-                <div
-                  key={tier.level}
-                  className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 bg-white"
-                >
-                  <div className="min-w-0">
-                    <span className="font-semibold text-slate-900">{tier.level}</span>
-                    <span className="text-slate-500 ml-2">{tier.summary}</span>
+              {QUALIFICATION_TIERS.map((tier) => {
+                const isReachedTier = !leaderQualification.exempt && tier.level === displayedAchievedLevel;
+                return (
+                  <div
+                    key={tier.level}
+                    className={`px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 ${
+                      isReachedTier ? 'bg-blue-50/75' : 'bg-white'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <span
+                        className={`font-semibold ${
+                          isReachedTier ? 'text-[#0B1136]' : 'text-slate-900'
+                        }`}
+                      >
+                        {tier.level}
+                      </span>
+                      {isReachedTier && (
+                        <span className="ml-1.5 font-semibold text-[#0B1136]">
+                          · Alcanzado este mes
+                        </span>
+                      )}
+                      <span className="text-slate-500 ml-2">{tier.summary}</span>
+                    </div>
+                    <div className="font-mono tabular-nums text-slate-800 font-medium shrink-0">
+                      {tier.minPoints}–{tier.maxPoints} pts · {tier.pctRange}
+                    </div>
                   </div>
-                  <div className="font-mono tabular-nums text-slate-800 font-medium shrink-0">
-                    {tier.minPoints}–{tier.maxPoints} pts · {tier.pctRange}
-                  </div>
-                </div>
-              ))}
-              <div className="px-3.5 py-2.5 bg-slate-50 flex flex-wrap items-center justify-between gap-2 text-slate-600">
+                );
+              })}
+              <div
+                className={`px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-slate-600 ${
+                  leaderQualification.exempt ? 'bg-blue-50/75' : 'bg-slate-50'
+                }`}
+              >
                 <span className="font-semibold text-slate-800">
                   Pastor de Filial / Pastor General
+                  {leaderQualification.exempt && (
+                    <span className="ml-1.5 font-semibold text-[#0B1136]">· Tu cargo</span>
+                  )}
                 </span>
                 <span className="font-medium text-blue-800">
                   Exentos de calificación mensual por puntos
@@ -1305,24 +1705,54 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
 
                       <td className="py-3 px-4 text-slate-800 font-medium">
                         {canPastoralOverride ? (
-                          <select
-                            aria-label={`Nivel actual de ${row.member.fullName}`}
-                            disabled={overridingId === row.member.id}
-                            value={row.member.leadershipLevel}
-                            onChange={(e) =>
-                              void handlePastoralManualOverride(
-                                row.member,
-                                e.target.value as LeadershipLevel
-                              )
-                            }
-                            className="px-2.5 py-1.5 text-xs font-medium border border-slate-300 rounded-md bg-white focus:outline-none focus:ring-2 focus:ring-blue-700 disabled:opacity-60"
-                          >
-                            {LEADERSHIP_LEVELS.map((lvl) => (
-                              <option key={lvl} value={lvl}>
-                                {formatLeadershipLevelLabel(lvl)}
-                              </option>
-                            ))}
-                          </select>
+                          <div className="space-y-1">
+                            <select
+                              aria-label={`Nivel actual de ${row.member.fullName}`}
+                              disabled={overridingId === row.member.id}
+                              value={row.member.leadershipLevel}
+                              onChange={(e) =>
+                                void handlePastoralManualOverride(
+                                  row.member,
+                                  e.target.value as LeadershipLevel
+                                )
+                              }
+                              className="px-2.5 py-1.5 text-xs font-medium border border-slate-300 rounded-md bg-white focus:outline-none focus:ring-2 focus:ring-blue-700 disabled:opacity-60"
+                            >
+                              {MEMBER_ASSIGNABLE_LEVELS.map((lvl) => (
+                                <option key={lvl} value={lvl}>
+                                  {formatLeadershipLevelLabel(lvl)}
+                                </option>
+                              ))}
+                            </select>
+                            {isMemberTestOverrideConfigured(row.member) && (
+                              <div className="flex items-center gap-2 text-[11px] text-blue-800 font-mono">
+                                <span className="inline-flex items-center gap-1">
+                                  <Clock className="w-3 h-3" />
+                                  Prueba:{' '}
+                                  {formatRemainingCountdown(
+                                    getMemberTestOverrideRemainingMs(row.member, nowMs)
+                                  )}
+                                </span>
+                                {onFinishTestOverride && (
+                                  <button
+                                    type="button"
+                                    disabled={overridingId === row.member.id}
+                                    onClick={async () => {
+                                      setOverridingId(row.member.id);
+                                      try {
+                                        await onFinishTestOverride(row.member.id);
+                                      } finally {
+                                        setOverridingId(null);
+                                      }
+                                    }}
+                                    className="font-sans font-semibold text-[#0B1136] hover:underline cursor-pointer"
+                                  >
+                                    Finalizar
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </div>
                         ) : (
                           formatLeadershipLevelLabel(row.member.leadershipLevel)
                         )}
@@ -1432,8 +1862,8 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
             <h3 className="text-lg font-bold text-slate-900">Ofrenda del líder</h3>
             <p className="text-xs text-slate-500">
               {canPastoralOverride
-                ? `Cálculo y desglose detallado entre los líderes activos de cada nivel para ${formatMonthLabel(selectedMonth)}.`
-                : `Monto individual que te corresponde en ${formatMonthLabel(selectedMonth)} de acuerdo a tu nivel de liderazgo.`}
+                ? `Cálculo y desglose detallado según el nivel de progreso de los líderes activos en ${formatMonthLabel(selectedMonth)}.`
+                : `Monto individual que te corresponde en ${formatMonthLabel(selectedMonth)} de acuerdo a tu nivel de liderazgo según tu progreso.`}
             </p>
           </div>
 
@@ -1540,7 +1970,9 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
                     </div>
                     <div className="text-slate-600 font-mono tabular-nums mt-0.5">
                       {formatCurrency(leaderOfferingSummary.fundBreakdown.pastorPoolAmount)}{' '}
-                      compartido Pastor / Filial
+                      {leader.leadershipLevel === 'Pastor de Filial'
+                        ? 'exclusivo Pastor de Filial'
+                        : 'exclusivo Pastor General'}
                     </div>
                   </div>
                 </div>
@@ -1629,7 +2061,7 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
                   </span>
                 ) : (
                   <span className="text-xs text-slate-500">
-                    Pendiente de actualización pastoral para {formatMonthLabel(selectedMonth)}
+                    Nivel {formatLeadershipLevelLabel(leaderOfferingSummary.effectiveLevel)} ({leaderOfferingSummary.levelPct}% del fondo); pendiente de sincronización pastoral del monto para {formatMonthLabel(selectedMonth)}.
                   </span>
                 )}
               </div>
@@ -1637,7 +2069,7 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
 
             <div className="text-left sm:text-right text-xs text-slate-500 shrink-0">
               <div>
-                Nivel actual:{' '}
+                {leaderOfferingSummary.isTestActive ? 'Nivel en prueba:' : 'Nivel del mes:'}{' '}
                 <strong className="text-slate-900">
                   {formatLeadershipLevelLabel(leaderOfferingSummary.effectiveLevel)}
                 </strong>
@@ -1855,6 +2287,260 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
             </div>
           </section>
         </>
+      )}
+
+      {/* Notifications Drawer / Modal */}
+      {notificationsOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4 overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="notifications-modal-title"
+        >
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-2xl overflow-hidden my-auto max-h-[88vh] flex flex-col">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-4 shrink-0">
+              <div className="flex items-center gap-2.5">
+                <Bell className="w-5 h-5 text-[#0B1136]" />
+                <h2 id="notifications-modal-title" className="text-lg font-semibold text-slate-900">
+                  Centro de Notificaciones
+                </h2>
+                {unreadNotifications.length > 0 && (
+                  <span className="px-2 py-0.5 text-[11px] font-mono font-bold text-white bg-red-600 rounded-full">
+                    {unreadNotifications.length} nuevas
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setNotificationsOpen(false)}
+                aria-label="Cerrar notificaciones"
+                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg transition-colors cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="px-6 py-3 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3 shrink-0">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setNotifTab('received')}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                    notifTab === 'received'
+                      ? 'bg-[#0B1136] text-white border-[#0B1136]'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                  }`}
+                >
+                  Recibidas ({receivedNotifications.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNotifTab('sent')}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                    notifTab === 'sent'
+                      ? 'bg-[#0B1136] text-white border-[#0B1136]'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                  }`}
+                >
+                  Enviadas ({sentNotifications.length})
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {notifTab === 'received' && unreadNotifications.length > 0 && onMarkAllNotificationsRead && (
+                  <button
+                    type="button"
+                    disabled={markingAllNotifs}
+                    onClick={async () => {
+                      setMarkingAllNotifs(true);
+                      try {
+                        await onMarkAllNotificationsRead(unreadNotifications.map((n) => n.id));
+                      } finally {
+                        setMarkingAllNotifs(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#0B1136] bg-white border border-slate-300 rounded-lg hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
+                  >
+                    <CheckCheck className="w-3.5 h-3.5" />
+                    {markingAllNotifs ? 'Marcando...' : 'Marcar todas leídas'}
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  disabled={!canMakeAnnouncement}
+                  onClick={() => {
+                    setNotificationsOpen(false);
+                    onOpenNewAnnouncement?.();
+                  }}
+                  title={
+                    canMakeAnnouncement
+                      ? 'Enviar un aviso a tu línea discipular'
+                      : 'Agrega al menos una persona bajo tu línea discipular'
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#0B1136] rounded-lg hover:bg-blue-950 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <Megaphone className="w-3.5 h-3.5" />
+                  Hacer un aviso
+                </button>
+              </div>
+            </div>
+
+            <div className="p-6 overflow-y-auto space-y-3 flex-1">
+              {notifTab === 'received' ? (
+                receivedNotifications.length === 0 ? (
+                  <div className="text-center py-10 space-y-2">
+                    <Bell className="w-8 h-8 text-slate-300 mx-auto" />
+                    <div className="text-sm font-medium text-slate-700">
+                      No tienes notificaciones todavía
+                    </div>
+                    <p className="text-xs text-slate-500 max-w-sm mx-auto">
+                      Aquí recibirás las felicitaciones de cierre de mes y los avisos enviados por
+                      tus líderes pastorales.
+                    </p>
+                  </div>
+                ) : (
+                  receivedNotifications.map((notif) => {
+                    const isClosure = notif.type === 'month_closure';
+                    return (
+                      <div
+                        key={notif.id}
+                        className={`rounded-xl border p-4 space-y-2.5 transition-colors ${
+                          notif.read
+                            ? 'border-slate-200 bg-white'
+                            : isClosure
+                              ? 'border-blue-300 bg-blue-50/70'
+                              : 'border-amber-300 bg-amber-50/60'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="flex items-start gap-2.5 min-w-0">
+                            <div
+                              className={`p-2 rounded-lg shrink-0 ${
+                                isClosure
+                                  ? 'bg-[#0B1136] text-white'
+                                  : 'bg-slate-100 text-[#0B1136]'
+                              }`}
+                            >
+                              {isClosure ? (
+                                <Sparkles className="w-4 h-4" />
+                              ) : (
+                                <Megaphone className="w-4 h-4" />
+                              )}
+                            </div>
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-xs font-semibold text-slate-500">
+                                  {isClosure ? 'Cierre de Mes' : 'Aviso de Línea'}
+                                  {notif.lineName ? ` · ${notif.lineName}` : ''}
+                                </span>
+                                {!notif.read && (
+                                  <span className="text-[11px] font-bold text-red-700">
+                                    · Nueva
+                                  </span>
+                                )}
+                              </div>
+                              <h3 className="text-sm font-bold text-slate-900">{notif.title}</h3>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {onMarkNotificationRead && (
+                              <button
+                                type="button"
+                                onClick={() => void onMarkNotificationRead(notif.id, !notif.read)}
+                                title={notif.read ? 'Marcar como no leída' : 'Marcar como leída'}
+                                className="px-2.5 py-1 text-[11px] font-semibold text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
+                              >
+                                {notif.read ? 'No leída' : 'Leída'}
+                              </button>
+                            )}
+                            {onDeleteNotification && (
+                              <button
+                                type="button"
+                                onClick={() => void onDeleteNotification(notif.id)}
+                                aria-label="Eliminar notificación"
+                                className="p-1.5 text-slate-400 hover:text-red-600 rounded-md transition-colors cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <p className="text-xs text-slate-700 leading-relaxed whitespace-pre-line">
+                          {notif.message}
+                        </p>
+
+                        {isClosure && notif.achievedLevel && (
+                          <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono text-slate-700 pt-1">
+                            <span className="inline-flex items-center gap-1 font-semibold text-[#0B1136]">
+                              <Award className="w-3.5 h-3.5" />
+                              Nivel alcanzado: {formatLeadershipLevelLabel(notif.achievedLevel as LeadershipLevel)}
+                            </span>
+                            <span>{notif.monthlyPoints}/100 pts</span>
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200/70 text-[11px] text-slate-500">
+                          <span>
+                            De: <strong className="text-slate-700">{notif.senderName}</strong> (
+                            {formatLeadershipLevelLabel(notif.senderLevel)})
+                          </span>
+                          <span className="font-mono">{formatNotifDate(notif.createdAt)}</span>
+                        </div>
+                      </div>
+                    );
+                  })
+                )
+              ) : sentNotifications.length === 0 ? (
+                <div className="text-center py-10 space-y-2">
+                  <Megaphone className="w-8 h-8 text-slate-300 mx-auto" />
+                  <div className="text-sm font-medium text-slate-700">
+                    Aún no has enviado avisos
+                  </div>
+                  <p className="text-xs text-slate-500 max-w-sm mx-auto">
+                    Usa el botón "Hacer un aviso" cuando tengas miembros bajo tu línea discipular.
+                  </p>
+                </div>
+              ) : (
+                sentNotifications.map((notif) => (
+                  <div
+                    key={notif.id}
+                    className="rounded-xl border border-slate-200 bg-white p-4 space-y-2"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="text-xs font-semibold text-slate-500">
+                          {notif.type === 'month_closure' ? 'Cierre de Mes' : 'Aviso Enviado'}
+                          {notif.lineName ? ` · Línea ${notif.lineName}` : ''}
+                        </div>
+                        <h3 className="text-sm font-bold text-slate-900">{notif.title}</h3>
+                      </div>
+                      {onDeleteNotification && (
+                        <button
+                          type="button"
+                          onClick={() => void onDeleteNotification(notif.id)}
+                          aria-label="Eliminar aviso enviado"
+                          className="p-1.5 text-slate-400 hover:text-red-600 rounded-md transition-colors cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-700 leading-relaxed whitespace-pre-line">
+                      {notif.message}
+                    </p>
+                    <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-[11px] text-slate-500">
+                      <span>{notif.read ? 'Leída por destinatario' : 'Pendiente de lectura'}</span>
+                      <span className="font-mono">{formatNotifDate(notif.createdAt)}</span>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
