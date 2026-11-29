@@ -973,6 +973,7 @@ export async function upsertWeeklyProgress(params: {
   resumenLecturaDone: boolean;
   resumenLecturaTema: string;
   reunionSocialDone: boolean;
+  diezmoDone?: boolean;
   memberUid?: string;
   uplineUids?: string[];
   branchId?: string;
@@ -999,6 +1000,7 @@ export async function upsertWeeklyProgress(params: {
         resumenLecturaDone: params.resumenLecturaDone,
         resumenLecturaTema: tema,
         reunionSocialDone: params.reunionSocialDone,
+        diezmoDone: params.diezmoDone ?? Boolean(prevData.diezmoDone),
         updatedAt: serverTimestamp(),
       };
       if (memberUid && prevData.memberUid !== memberUid) {
@@ -1022,6 +1024,7 @@ export async function upsertWeeklyProgress(params: {
         resumenLecturaDone: params.resumenLecturaDone,
         resumenLecturaTema: tema,
         reunionSocialDone: params.reunionSocialDone,
+        diezmoDone: Boolean(params.diezmoDone),
         memberUid,
         uplineUids,
         createdAt: serverTimestamp(),

@@ -60,6 +60,7 @@ interface SponsorshipTreeViewProps {
     resumenLecturaDone: boolean;
     resumenLecturaTema: string;
     reunionSocialDone: boolean;
+    diezmoDone?: boolean;
   }) => Promise<void>;
   onGenerateInvite?: (member: NetworkMember) => Promise<string>;
   onOverrideMemberLevel?: (memberId: string, nextLevel: LeadershipLevel) => Promise<void>;
@@ -375,6 +376,7 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
       resumenLecturaDone: boolean;
       resumenLecturaTema: string;
       reunionSocialDone: boolean;
+      diezmoDone: boolean;
     }>
   ) => {
     if (!selectedMember) return;
@@ -387,6 +389,7 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
         resumenLecturaDone: patch.resumenLecturaDone ?? selectedLog?.resumenLecturaDone ?? false,
         resumenLecturaTema: patch.resumenLecturaTema ?? selectedLog?.resumenLecturaTema ?? '',
         reunionSocialDone: patch.reunionSocialDone ?? selectedLog?.reunionSocialDone ?? false,
+        diezmoDone: patch.diezmoDone ?? selectedLog?.diezmoDone ?? false,
       });
     } finally {
       setSavingProgress(false);
@@ -1269,6 +1272,28 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
                       className="w-4 h-4 accent-[#0B1136]"
                     />
                   </label>
+
+                  <label className="flex items-center justify-between p-2.5 border border-slate-200 rounded-lg cursor-pointer hover:bg-slate-50">
+                    <span className="text-xs font-medium text-slate-700">
+                      Diezmo (10% · 1+/mes) ·{' '}
+                      <span className="font-mono">
+                        {selectedLog?.diezmoDone ? '1/1' : '0/1'}
+                      </span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      disabled={
+                        savingProgress ||
+                        lockedByClosure ||
+                        (selectedMember.leaderUid !== leader.uid && !canPastoralOverride)
+                      }
+                      checked={Boolean(selectedLog?.diezmoDone)}
+                      onChange={(e) =>
+                        void handleMetricChange({ diezmoDone: e.target.checked })
+                      }
+                      className="w-4 h-4 accent-[#0B1136]"
+                    />
+                  </label>
                 </div>
 
                 {selectedMember.notes && (
@@ -1419,7 +1444,8 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
                     </div>
                     <div>
                       Lectura: {selectedLog?.resumenLecturaDone ? '1/1' : '0/1'} · Social:{' '}
-                      {selectedLog?.reunionSocialDone ? '1/1' : '0/1'}
+                      {selectedLog?.reunionSocialDone ? '1/1' : '0/1'} · Diezmo:{' '}
+                      {selectedLog?.diezmoDone ? '1/1' : '0/1'}
                     </div>
                   </div>
                   {selectedMember.leaderUid === leader.uid && (

@@ -300,6 +300,10 @@
           "type": "boolean",
           "description": "Indica si asistió a la Reunión Social Semanal."
         },
+        "diezmoDone": {
+          "type": "boolean",
+          "description": "Indica si registró su diezmo en la semana (al diezmar al menos una vez en el mes alcanza el 10% del pilar Diezmo en el escalafón)."
+        },
         "memberUid": {
           "type": "string",
           "minLength": 0,
@@ -842,7 +846,7 @@
         },
         "pillarsSummary": {
           "type": "object",
-          "description": "Resumen consolidado de los 4 pilares educativos y evidencias fotográficas del mes."
+          "description": "Resumen consolidado de los 4 pilares educativos (80%), evidencias fotográficas (10%) y pilar Diezmo (10%) del mes."
         },
         "fundSummary": {
           "type": "object",

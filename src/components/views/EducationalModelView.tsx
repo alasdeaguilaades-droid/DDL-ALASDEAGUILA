@@ -32,6 +32,7 @@ interface EducationalModelViewProps {
     resumenLecturaDone: boolean;
     resumenLecturaTema: string;
     reunionSocialDone: boolean;
+    diezmoDone?: boolean;
   }) => Promise<void>;
   onSaveOwnProgress?: (params: {
     audioDiarioCount: number;
@@ -39,6 +40,7 @@ interface EducationalModelViewProps {
     resumenLecturaDone: boolean;
     resumenLecturaTema: string;
     reunionSocialDone: boolean;
+    diezmoDone?: boolean;
   }) => Promise<void>;
   onOpenNewMember: () => void;
 }
@@ -79,6 +81,28 @@ export const EducationalModelView: React.FC<EducationalModelViewProps> = ({
     return map;
   }, [progressLogs, selectedWeek]);
 
+  const monthDiezmoMemberIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const log of progressLogs) {
+      if (log.diezmoDone && getMonthKeyFromWeekKey(log.weekKey) === selectedWeekMonth) {
+        set.add(log.memberId);
+      }
+    }
+    return set;
+  }, [progressLogs, selectedWeekMonth]);
+
+  const ownMonthDiezmoAchieved = useMemo(() => {
+    for (const log of ownProgressLogs) {
+      if (log.diezmoDone && getMonthKeyFromWeekKey(log.weekKey) === selectedWeekMonth) {
+        return true;
+      }
+    }
+    if (ownMemberRecord && monthDiezmoMemberIds.has(ownMemberRecord.id)) {
+      return true;
+    }
+    return false;
+  }, [ownProgressLogs, selectedWeekMonth, ownMemberRecord, monthDiezmoMemberIds]);
+
   const lines = useMemo(() => {
     const s = new Set<string>();
     for (const m of members) {
@@ -110,6 +134,7 @@ export const EducationalModelView: React.FC<EducationalModelViewProps> = ({
       resumenLecturaDone: boolean;
       resumenLecturaTema: string;
       reunionSocialDone: boolean;
+      diezmoDone: boolean;
     }>
   ) => {
     const current = progressMap.get(member.id);
@@ -127,6 +152,7 @@ export const EducationalModelView: React.FC<EducationalModelViewProps> = ({
           current?.resumenLecturaTema ??
           '',
         reunionSocialDone: patch.reunionSocialDone ?? current?.reunionSocialDone ?? false,
+        diezmoDone: patch.diezmoDone ?? current?.diezmoDone ?? false,
       });
     } catch (err) {
       setSaveError(
@@ -141,17 +167,26 @@ export const EducationalModelView: React.FC<EducationalModelViewProps> = ({
 
   const summary = useMemo(() => {
     if (filteredMembers.length === 0) {
-      return { avgPct: 0, audioAvg: '0.0', devAvg: '0.0', readingCount: 0, socialCount: 0 };
+      return {
+        avgPct: 0,
+        audioAvg: '0.0',
+        devAvg: '0.0',
+        readingCount: 0,
+        socialCount: 0,
+        diezmoMonthCount: 0,
+      };
     }
     let pctSum = 0;
     let audioSum = 0;
     let devSum = 0;
     let readingCount = 0;
     let socialCount = 0;
+    let diezmoMonthCount = 0;
 
     for (const m of filteredMembers) {
       const log = progressMap.get(m.id);
       pctSum += calculateProgressPct(log);
+      if (monthDiezmoMemberIds.has(m.id)) diezmoMonthCount += 1;
       if (log) {
         audioSum += log.audioDiarioCount;
         devSum += log.devocionalesCount;
@@ -166,8 +201,9 @@ export const EducationalModelView: React.FC<EducationalModelViewProps> = ({
       devAvg: (devSum / filteredMembers.length).toFixed(1),
       readingCount,
       socialCount,
+      diezmoMonthCount,
     };
-  }, [filteredMembers, progressMap]);
+  }, [filteredMembers, progressMap, monthDiezmoMemberIds]);
 
   return (
     <div className="space-y-6">
@@ -218,6 +254,7 @@ export const EducationalModelView: React.FC<EducationalModelViewProps> = ({
           <span>Devocionales: {summary.devAvg}/{WEEKLY_TARGETS.DEVOCIONALES} sem (12/mes)</span>
           <span>Lecturas: {summary.readingCount}/{filteredMembers.length} (1/sem · 4/mes)</span>
           <span>Social: {summary.socialCount}/{filteredMembers.length} (1/sem · 4/mes)</span>
+          <span>Diezmo mes: {summary.diezmoMonthCount}/{filteredMembers.length} (10% · 1+/mes)</span>
           <span className="font-semibold text-slate-900">Global: {summary.avgPct}%</span>
         </div>
       </section>
@@ -266,6 +303,7 @@ export const EducationalModelView: React.FC<EducationalModelViewProps> = ({
         const ownDev = ownLog?.devocionalesCount ?? 0;
         const ownReading = ownLog?.resumenLecturaDone ?? false;
         const ownSocial = ownLog?.reunionSocialDone ?? false;
+        const ownDiezmo = ownLog?.diezmoDone ?? false;
         const ownDraftKey = `own_${ownMemberRecord.id}_${selectedWeek}`;
         const ownTopic =
           topicDrafts[ownDraftKey] !== undefined
@@ -281,6 +319,7 @@ export const EducationalModelView: React.FC<EducationalModelViewProps> = ({
             resumenLecturaDone: boolean;
             resumenLecturaTema: string;
             reunionSocialDone: boolean;
+            diezmoDone: boolean;
           }>
         ) => {
           setSavingOwn(true);
@@ -292,6 +331,7 @@ export const EducationalModelView: React.FC<EducationalModelViewProps> = ({
               resumenLecturaDone: patch.resumenLecturaDone ?? ownReading,
               resumenLecturaTema: patch.resumenLecturaTema ?? ownTopic,
               reunionSocialDone: patch.reunionSocialDone ?? ownSocial,
+              diezmoDone: patch.diezmoDone ?? ownDiezmo,
             });
           } catch (err) {
             setSaveError(
@@ -320,7 +360,7 @@ export const EducationalModelView: React.FC<EducationalModelViewProps> = ({
               </span>
             </div>
 
-            <div className="p-4 grid grid-cols-1 md:grid-cols-4 gap-4 items-center text-sm">
+            <div className="p-4 grid grid-cols-1 md:grid-cols-5 gap-4 items-center text-sm">
               <div className="space-y-1">
                 <div className="text-xs text-slate-500">Audio Diario</div>
                 <div className="inline-flex items-center gap-2">
@@ -435,6 +475,31 @@ export const EducationalModelView: React.FC<EducationalModelViewProps> = ({
                   {ownSocial ? '1/1 · Asistió' : '0/1 · Pendiente'}
                 </button>
               </div>
+
+              <div className="space-y-1">
+                <div className="text-xs text-slate-500">
+                  Diezmo (10% · 1+/mes)
+                </div>
+                <div className="flex flex-col items-start gap-1">
+                  <button
+                    type="button"
+                    disabled={savingOwn || lockedByClosure}
+                    onClick={() => void saveOwnPatch({ diezmoDone: !ownDiezmo })}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-md border transition-colors disabled:opacity-60 cursor-pointer ${
+                      ownDiezmo
+                        ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                        : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    {ownDiezmo ? '1/1 · Diezmado' : '0/1 · Registrar'}
+                  </button>
+                  {ownMonthDiezmoAchieved && (
+                    <span className="text-[11px] font-medium text-emerald-700">
+                      10% del mes alcanzado
+                    </span>
+                  )}
+                </div>
+              </div>
             </div>
           </section>
         );
@@ -470,6 +535,7 @@ export const EducationalModelView: React.FC<EducationalModelViewProps> = ({
                   <th className="py-3 px-3 text-center">Resumen Lectura (1/sem · 4/mes)</th>
                   <th className="py-3 px-3">Tema / Libro de Lectura</th>
                   <th className="py-3 px-3 text-center">Reunión Social (1/sem · 4/mes)</th>
+                  <th className="py-3 px-3 text-center">Diezmo (10% · 1+/mes)</th>
                   <th className="py-3 px-4 text-right">Avance</th>
                 </tr>
               </thead>
@@ -482,6 +548,8 @@ export const EducationalModelView: React.FC<EducationalModelViewProps> = ({
                   const devCount = log?.devocionalesCount ?? 0;
                   const readingDone = log?.resumenLecturaDone ?? false;
                   const socialDone = log?.reunionSocialDone ?? false;
+                  const diezmoDone = log?.diezmoDone ?? false;
+                  const monthDiezmoOk = monthDiezmoMemberIds.has(member.id);
                   const draftKey = `${member.id}_${selectedWeek}`;
                   const topicVal =
                     topicDrafts[draftKey] !== undefined
@@ -624,6 +692,30 @@ export const EducationalModelView: React.FC<EducationalModelViewProps> = ({
                         >
                           {socialDone ? '1/1 · Asistió' : '0/1 · Ausente'}
                         </button>
+                      </td>
+
+                      <td className="py-3 px-3 text-center">
+                        <div className="flex flex-col items-center gap-0.5">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              void updateRow(member, { diezmoDone: !diezmoDone })
+                            }
+                            className={`px-3 py-1.5 text-xs font-medium rounded-md border transition-colors disabled:opacity-60 cursor-pointer ${
+                              diezmoDone
+                                ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                                : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-50'
+                            }`}
+                          >
+                            {diezmoDone ? '1/1 · Diezmado' : '0/1 · Pendiente'}
+                          </button>
+                          {monthDiezmoOk && !diezmoDone && (
+                            <span className="text-[10px] font-medium text-emerald-700">
+                              10% mes listo
+                            </span>
+                          )}
+                        </div>
                       </td>
 
                       <td className="py-3 px-4 text-right">

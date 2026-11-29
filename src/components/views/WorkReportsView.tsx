@@ -505,30 +505,30 @@ export const WorkReportsView: React.FC<WorkReportsViewProps> = ({
                 </span>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
                 {[
                   {
                     title: '01. Audio Diario',
                     value: selectedReport.pillarsSummary.totalAudios,
-                    unit: 'audios escuchados',
+                    unit: 'audios (20% Calif.)',
                     target: `Meta: ${MONTHLY_TARGETS.AUDIOS}/persona`,
                   },
                   {
                     title: '02. Devocionales Virtuales',
                     value: selectedReport.pillarsSummary.totalDevocionales,
-                    unit: 'asistencias (3/sem)',
+                    unit: 'asistencias (20% · 3/sem)',
                     target: `Meta: ${MONTHLY_TARGETS.DEVOCIONALES}/persona`,
                   },
                   {
                     title: '03. Resúmenes de Lectura',
                     value: selectedReport.pillarsSummary.totalResumenes,
-                    unit: 'resúmenes (1/sem)',
+                    unit: 'resúmenes (20% · 1/sem)',
                     target: `Meta: ${MONTHLY_TARGETS.RESUMENES}/persona`,
                   },
                   {
                     title: '04. Reunión Social',
                     value: selectedReport.pillarsSummary.totalSociales,
-                    unit: 'asistencias (1/sem)',
+                    unit: 'asistencias (20% · 1/sem)',
                     target: `Meta: ${MONTHLY_TARGETS.REUNIONES_SOCIALES}/persona`,
                   },
                   {
@@ -536,6 +536,12 @@ export const WorkReportsView: React.FC<WorkReportsViewProps> = ({
                     value: selectedReport.pillarsSummary.totalEvidencias,
                     unit: 'fotos (10% Calif.)',
                     target: `Meta: ${MONTHLY_TARGETS.EVIDENCIAS}/persona`,
+                  },
+                  {
+                    title: '06. Diezmo',
+                    value: selectedReport.pillarsSummary.totalDiezmos ?? 0,
+                    unit: 'personas (10% Calif.)',
+                    target: `Meta: ${MONTHLY_TARGETS.DIEZMOS}+ vez/mes`,
                   },
                 ].map((item) => (
                   <div key={item.title} className="border border-slate-200 rounded-lg p-4">
@@ -576,6 +582,7 @@ export const WorkReportsView: React.FC<WorkReportsViewProps> = ({
                         <th className="py-2.5 px-3 text-right">Lectura</th>
                         <th className="py-2.5 px-3 text-right">Social</th>
                         <th className="py-2.5 px-3 text-right">Fotos</th>
+                        <th className="py-2.5 px-3 text-right">Diezmo</th>
                         <th className="py-2.5 px-3 text-right">Prom. Pts</th>
                         <th className="py-2.5 px-4 text-right">Ofrendas</th>
                       </tr>
@@ -603,6 +610,9 @@ export const WorkReportsView: React.FC<WorkReportsViewProps> = ({
                           </td>
                           <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
                             {line.evidencias}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
+                            {line.diezmos ?? 0}/{line.totalMembers}
                           </td>
                           <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-slate-900">
                             {line.avgPoints} pts
@@ -690,7 +700,7 @@ export const WorkReportsView: React.FC<WorkReportsViewProps> = ({
                         <th className="py-2.5 px-3">Línea / Discipulador</th>
                         <th className="py-2.5 px-3">Estado</th>
                         <th className="py-2.5 px-3">Nivel de Cierre</th>
-                        <th className="py-2.5 px-3">Pilares (Aud/Dev/Lec/Soc/Fot)</th>
+                        <th className="py-2.5 px-3">Pilares (Aud/Dev/Lec/Soc/Fot/Diezmo)</th>
                         <th className="py-2.5 px-3 text-right">Puntos</th>
                         <th className="py-2.5 px-4 text-right">Ofrenda Mes</th>
                       </tr>
@@ -723,7 +733,7 @@ export const WorkReportsView: React.FC<WorkReportsViewProps> = ({
                             {MONTHLY_TARGETS.DEVOCIONALES} · {m.resumenes}/
                             {MONTHLY_TARGETS.RESUMENES} · {m.sociales}/
                             {MONTHLY_TARGETS.REUNIONES_SOCIALES} · {m.evidencias}/
-                            {MONTHLY_TARGETS.EVIDENCIAS}
+                            {MONTHLY_TARGETS.EVIDENCIAS} · {(m.diezmos ?? 0) >= 1 ? 'Sí' : 'No'}
                           </td>
                           <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold text-slate-900">
                             {m.totalPoints}

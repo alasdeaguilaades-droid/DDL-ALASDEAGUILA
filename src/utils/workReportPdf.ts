@@ -137,22 +137,22 @@ export function exportWorkReportToPdf(report: WorkReport): void {
     head: [['Pilar / Indicador Mensual', 'Total Acumulado', 'Meta Referencial de Red']],
     body: [
       [
-        '01. Audio Diario (22.5% calificación)',
+        '01. Audio Diario (20% calificación)',
         `${report.pillarsSummary.totalAudios} audios`,
         `${memberBasis * MONTHLY_TARGETS.AUDIOS} (${MONTHLY_TARGETS.AUDIOS}/persona)`,
       ],
       [
-        '02. Devocionales Virtuales (22.5% · 3/sem)',
+        '02. Devocionales Virtuales (20% · 3/sem)',
         `${report.pillarsSummary.totalDevocionales} asistencias`,
         `${memberBasis * MONTHLY_TARGETS.DEVOCIONALES} (${MONTHLY_TARGETS.DEVOCIONALES}/persona)`,
       ],
       [
-        '03. Resúmenes de Lectura (22.5% · 1/sem)',
+        '03. Resúmenes de Lectura (20% · 1/sem)',
         `${report.pillarsSummary.totalResumenes} resúmenes`,
         `${memberBasis * MONTHLY_TARGETS.RESUMENES} (${MONTHLY_TARGETS.RESUMENES}/persona)`,
       ],
       [
-        '04. Reunión Social Semanal (22.5% · 1/sem)',
+        '04. Reunión Social Semanal (20% · 1/sem)',
         `${report.pillarsSummary.totalSociales} asistencias`,
         `${memberBasis * MONTHLY_TARGETS.REUNIONES_SOCIALES} (${MONTHLY_TARGETS.REUNIONES_SOCIALES}/persona)`,
       ],
@@ -160,6 +160,11 @@ export function exportWorkReportToPdf(report: WorkReport): void {
         '05. Evidencias Fotográficas (10% calificación)',
         `${report.pillarsSummary.totalEvidencias} fotos`,
         `${MONTHLY_TARGETS.EVIDENCIAS} fotos/persona`,
+      ],
+      [
+        '06. Diezmo (10% · >= 1 vez/mes)',
+        `${report.pillarsSummary.totalDiezmos ?? 0} personas`,
+        `${memberBasis} (>= 1 vez/mes por persona)`,
       ],
       [
         'Promedio Mensual de Calificación',
@@ -194,6 +199,7 @@ export function exportWorkReportToPdf(report: WorkReport): void {
           'Lect.',
           'Social',
           'Fotos',
+          'Diezmo',
           'Prom. Pts',
           'Ofrendas',
         ],
@@ -206,6 +212,7 @@ export function exportWorkReportToPdf(report: WorkReport): void {
         String(l.resumenes),
         String(l.sociales),
         String(l.evidencias),
+        `${l.diezmos ?? 0}/${l.totalMembers}`,
         `${l.avgPoints} pts`,
         formatCurrency(l.offeringsTotal),
       ]),
@@ -218,6 +225,7 @@ export function exportWorkReportToPdf(report: WorkReport): void {
         6: { halign: 'right' },
         7: { halign: 'right' },
         8: { halign: 'right' },
+        9: { halign: 'right' },
       },
     });
     cursorY = (doc.lastAutoTable?.finalY ?? cursorY) + 9;
@@ -276,7 +284,7 @@ export function exportWorkReportToPdf(report: WorkReport): void {
           'Discipulador',
           'Estado',
           'Nivel (Ant. -> Cierre)',
-          'Aud/Dev/Lec/Soc/Fot',
+          'Aud/Dev/Lec/Soc/Fot/Diezmo',
           'Pts',
           'Ofrenda',
         ],
@@ -289,7 +297,7 @@ export function exportWorkReportToPdf(report: WorkReport): void {
         m.previousLevel === m.finalLevel
           ? formatLeadershipLevelLabel(m.finalLevel)
           : `${formatLeadershipLevelLabel(m.previousLevel)} -> ${formatLeadershipLevelLabel(m.finalLevel)}`,
-        `${m.audios}/${m.devocionales}/${m.resumenes}/${m.sociales}/${m.evidencias}`,
+        `${m.audios}/${m.devocionales}/${m.resumenes}/${m.sociales}/${m.evidencias}/${(m.diezmos ?? 0) >= 1 ? 'Sí' : 'No'}`,
         `${m.totalPoints}`,
         formatCurrency(m.monthlyOfferingAmount),
       ]),

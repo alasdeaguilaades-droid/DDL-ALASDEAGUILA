@@ -175,7 +175,7 @@ service cloud.firestore {
         'leaderUid', 'memberId', 'weekKey', 'audioDiarioCount', 'devocionalesCount', 'resumenLecturaDone', 'resumenLecturaTema', 'reunionSocialDone', 'createdAt', 'updatedAt'
       ]) && data.keys().hasOnly([
         'leaderUid', 'memberId', 'weekKey', 'audioDiarioCount', 'devocionalesCount', 'resumenLecturaDone', 'resumenLecturaTema', 'reunionSocialDone',
-        'memberUid', 'uplineUids', 'branchId', 'generalPastorUid', 'createdAt', 'updatedAt'
+        'diezmoDone', 'memberUid', 'uplineUids', 'branchId', 'generalPastorUid', 'createdAt', 'updatedAt'
       ]) &&
       isValidId(data.leaderUid) &&
       isValidId(data.memberId) &&
@@ -185,6 +185,7 @@ service cloud.firestore {
       data.resumenLecturaDone is bool &&
       data.resumenLecturaTema is string && data.resumenLecturaTema.size() <= 160 &&
       data.reunionSocialDone is bool &&
+      (!('diezmoDone' in data) || data.diezmoDone is bool) &&
       (!('memberUid' in data) || (data.memberUid is string && data.memberUid.size() <= 128)) &&
       (!('uplineUids' in data) || isValidUidList(data.uplineUids)) &&
       (!('branchId' in data) || (data.branchId is string && data.branchId.size() <= 128)) &&
@@ -430,7 +431,7 @@ service cloud.firestore {
       ]) &&
       data.pillarsSummary.keys().hasOnly([
         'avgQualificationPoints', 'avgWeeklyCompliancePct', 'totalAudios',
-        'totalDevocionales', 'totalResumenes', 'totalSociales', 'totalEvidencias'
+        'totalDevocionales', 'totalResumenes', 'totalSociales', 'totalEvidencias', 'totalDiezmos'
       ]) &&
       data.pillarsSummary.avgQualificationPoints is number &&
       data.pillarsSummary.avgWeeklyCompliancePct is number &&
@@ -439,6 +440,7 @@ service cloud.firestore {
       data.pillarsSummary.totalResumenes is int &&
       data.pillarsSummary.totalSociales is int &&
       data.pillarsSummary.totalEvidencias is int &&
+      (!('totalDiezmos' in data.pillarsSummary) || (data.pillarsSummary.totalDiezmos is int && data.pillarsSummary.totalDiezmos >= 0)) &&
       data.fundSummary is map &&
       data.fundSummary.keys().hasAll([
         'totalOfferings', 'offeringsCount', 'distribution', 'buckets', 'lineTotals'
@@ -810,7 +812,7 @@ service cloud.firestore {
           )
         ) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'audioDiarioCount', 'devocionalesCount', 'resumenLecturaDone', 'resumenLecturaTema', 'reunionSocialDone', 'memberUid', 'uplineUids', 'updatedAt'
+          'audioDiarioCount', 'devocionalesCount', 'resumenLecturaDone', 'resumenLecturaTema', 'reunionSocialDone', 'diezmoDone', 'memberUid', 'uplineUids', 'updatedAt'
         ]);
       allow delete: if isVerifiedUser() && isValidId(progressId) && existing().leaderUid == request.auth.uid;
     }

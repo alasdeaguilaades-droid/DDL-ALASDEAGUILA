@@ -299,6 +299,7 @@ export const FilialesView: React.FC<FilialesViewProps> = ({
       let devocionales = 0;
       let resumenes = 0;
       let sociales = 0;
+      let diezmos = 0;
 
       for (const l of branchLogs) {
         if (l.memberId !== member.id) continue;
@@ -309,6 +310,7 @@ export const FilialesView: React.FC<FilialesViewProps> = ({
         devocionales += l.devocionalesCount;
         if (l.resumenLecturaDone) resumenes += 1;
         if (l.reunionSocialDone) sociales += 1;
+        if (l.diezmoDone) diezmos += 1;
       }
 
       const seenEv = new Set<string>();
@@ -329,6 +331,7 @@ export const FilialesView: React.FC<FilialesViewProps> = ({
         resumenes,
         sociales,
         evidencias: seenEv.size,
+        diezmos,
       });
 
       const resolved = resolveMemberEffectiveLevelForMonth({
@@ -345,6 +348,7 @@ export const FilialesView: React.FC<FilialesViewProps> = ({
         resumenes,
         sociales,
         evidencias: seenEv.size,
+        diezmos,
         totalPoints: pts.totalPoints,
         resolvedLevel: resolved.level,
         isTestActive: resolved.isTestActive,
@@ -373,6 +377,7 @@ export const FilialesView: React.FC<FilialesViewProps> = ({
         resumenes: number;
         sociales: number;
         evidencias: number;
+        diezmos: number;
         offeringsTotal: number;
       }
     >();
@@ -388,6 +393,7 @@ export const FilialesView: React.FC<FilialesViewProps> = ({
         resumenes: 0,
         sociales: 0,
         evidencias: 0,
+        diezmos: 0,
         offeringsTotal: 0,
       };
       curr.membersCount += 1;
@@ -397,6 +403,7 @@ export const FilialesView: React.FC<FilialesViewProps> = ({
       curr.resumenes += row.resumenes;
       curr.sociales += row.sociales;
       curr.evidencias += row.evidencias;
+      if (row.diezmos >= 1) curr.diezmos += 1;
       map.set(key, curr);
     }
 
@@ -411,6 +418,7 @@ export const FilialesView: React.FC<FilialesViewProps> = ({
         resumenes: 0,
         sociales: 0,
         evidencias: 0,
+        diezmos: 0,
         offeringsTotal: 0,
       };
       curr.offeringsTotal += Number(off.amount) || 0;
@@ -1157,6 +1165,7 @@ export const FilialesView: React.FC<FilialesViewProps> = ({
                             <th className="py-2.5 px-3 text-right">Promedio</th>
                             <th className="py-2.5 px-3 text-right">Audios / Dev / Lect / Soc</th>
                             <th className="py-2.5 px-3 text-right">Evidencias</th>
+                            <th className="py-2.5 px-3 text-right">Diezmo</th>
                             <th className="py-2.5 px-4 text-right">Fondo Mes</th>
                           </tr>
                         </thead>
@@ -1178,6 +1187,9 @@ export const FilialesView: React.FC<FilialesViewProps> = ({
                               </td>
                               <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
                                 {line.evidencias}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
+                                {line.diezmos}/{line.membersCount}
                               </td>
                               <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-slate-900">
                                 {formatCurrency(line.offeringsTotal)}
@@ -1272,7 +1284,8 @@ export const FilialesView: React.FC<FilialesViewProps> = ({
                           <th className="py-2.5 px-3 text-right">Devocionales (12)</th>
                           <th className="py-2.5 px-3 text-right">Lectura (4)</th>
                           <th className="py-2.5 px-3 text-right">Social (4)</th>
-                          <th className="py-2.5 px-4 text-right">Evidencias (4)</th>
+                          <th className="py-2.5 px-3 text-right">Evidencias (4)</th>
+                          <th className="py-2.5 px-4 text-right">Diezmo (1+)</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-200">
@@ -1306,8 +1319,19 @@ export const FilialesView: React.FC<FilialesViewProps> = ({
                             <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
                               {row.sociales}
                             </td>
-                            <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700">
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
                               {row.evidencias}
+                            </td>
+                            <td className="py-2.5 px-4 text-right font-mono tabular-nums">
+                              <span
+                                className={
+                                  row.diezmos >= 1
+                                    ? 'font-semibold text-emerald-700'
+                                    : 'text-slate-500'
+                                }
+                              >
+                                {row.diezmos >= 1 ? 'Sí (10%)' : 'No'}
+                              </span>
                             </td>
                           </tr>
                         ))}

@@ -372,7 +372,7 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
     [evidences, selectedMonth]
   );
 
-  // Monthly qualification (90% Educational Pillars + 10% Photo Evidences [4 photos/month])
+  // Monthly qualification (80% Educational Pillars + 10% Photo Evidences + 10% Diezmo [>= 1/month])
   const monthlyQualificationRows = useMemo(() => {
     const monthLogsByMember = new Map<string, WeeklyProgress[]>();
     for (const log of progressLogs) {
@@ -385,16 +385,21 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
 
     return members.map((member) => {
       const logs = monthLogsByMember.get(member.id) || [];
+      const seenWeeks = new Set<string>();
       let audios = 0;
       let devocionales = 0;
       let resumenes = 0;
       let sociales = 0;
+      let diezmos = 0;
 
       for (const l of logs) {
+        if (seenWeeks.has(l.weekKey)) continue;
+        seenWeeks.add(l.weekKey);
         audios += l.audioDiarioCount;
         devocionales += l.devocionalesCount;
         if (l.resumenLecturaDone) resumenes += 1;
         if (l.reunionSocialDone) sociales += 1;
+        if (l.diezmoDone) diezmos += 1;
       }
 
       const seenEvIds = new Set<string>();
@@ -422,6 +427,7 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
         resumenes,
         sociales,
         evidencias,
+        diezmos,
       });
 
       const exempt = isExemptLeadershipLevel(member.leadershipLevel);
@@ -443,12 +449,13 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
 
       return {
         member,
-        weeksLogged: logs.length,
+        weeksLogged: seenWeeks.size,
         audios,
         devocionales,
         resumenes,
         sociales,
         evidencias,
+        diezmos,
         devCaptures,
         socialPhotos,
         totalPoints: pts.totalPoints,
@@ -457,6 +464,7 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
         readingPts: pts.readingPts,
         socialPts: pts.socialPts,
         evidencePts: pts.evidencePts,
+        diezmoPts: pts.diezmoPts,
         exempt,
         qualifiedLevel,
         needsUpdate,
@@ -535,11 +543,13 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
     let devocionales = 0;
     let resumenes = 0;
     let sociales = 0;
+    let diezmos = 0;
     weekMap.forEach((l) => {
       audios += l.audioDiarioCount;
       devocionales += l.devocionalesCount;
       if (l.resumenLecturaDone) resumenes += 1;
       if (l.reunionSocialDone) sociales += 1;
+      if (l.diezmoDone) diezmos += 1;
     });
 
     const ownSeenIds = new Set<string>();
@@ -561,6 +571,7 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
       resumenes,
       sociales,
       evidencias,
+      diezmos,
     });
     const exempt = isExemptLeadershipLevel(ownMemberRecord.leadershipLevel);
     const projectedLevel = exempt
@@ -572,6 +583,8 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
       resumenes,
       sociales,
       evidencias,
+      diezmos,
+      diezmoPts: pts.diezmoPts,
       totalPoints: pts.totalPoints,
       exempt,
       projectedLevel,
@@ -1271,13 +1284,14 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
               Nivel de Liderazgo Actual en Base al Progreso Mensual
             </h3>
             <p className="text-xs text-slate-500 max-w-2xl">
-              Calificación mensual (100 pts): <strong>90% modelo educativo</strong> (
+              Calificación mensual (100 pts): <strong>80% modelo educativo</strong> (
               {MONTHLY_TARGETS.AUDIOS} audios, {MONTHLY_TARGETS.DEVOCIONALES} devocionales virtuales
               [3/sem], {MONTHLY_TARGETS.RESUMENES} resúmenes de lectura [1/sem],{' '}
               {MONTHLY_TARGETS.REUNIONES_SOCIALES} reuniones sociales [1/sem]) +{' '}
-              <strong>10% evidencias fotográficas</strong> ({MONTHLY_TARGETS.EVIDENCIAS} fotos/mes).
-              Modificable cualquier día mientras no se haya aplicado cierre de mes. Pastor de Filial
-              y Pastor General quedan exentos.
+              <strong>10% evidencias fotográficas</strong> ({MONTHLY_TARGETS.EVIDENCIAS} fotos/mes)
+              + <strong>10% Diezmo</strong> (al menos 1 vez en el mes). Modificable cualquier día
+              mientras no se haya aplicado cierre de mes. Pastor de Filial y Pastor General quedan
+              exentos.
             </p>
           </div>
 
@@ -1536,7 +1550,8 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
                     {ownMonthlyStanding.devocionales}/{MONTHLY_TARGETS.DEVOCIONALES} · Lect{' '}
                     {ownMonthlyStanding.resumenes}/{MONTHLY_TARGETS.RESUMENES} · Soc{' '}
                     {ownMonthlyStanding.sociales}/{MONTHLY_TARGETS.REUNIONES_SOCIALES} · Fotos{' '}
-                    {ownMonthlyStanding.evidencias}/{MONTHLY_TARGETS.EVIDENCIAS}
+                    {ownMonthlyStanding.evidencias}/{MONTHLY_TARGETS.EVIDENCIAS} · Diezmo{' '}
+                    {ownMonthlyStanding.diezmos >= 1 ? 'Sí (10%)' : '0/1'}
                   </div>
                   {ownMonthlyStanding.nextTarget.nextLevel ? (
                     <div className="text-xs text-slate-500 font-mono tabular-nums">
@@ -1618,11 +1633,11 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
           <div className="lg:col-span-7 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="font-medium text-slate-700">
-                Escalafón Mensual (100 pts: 90% Modelo + 10% Fotos)
+                Escalafón Mensual (100 pts: 80% Modelo + 10% Fotos + 10% Diezmo)
               </span>
               <span className="text-slate-500 font-mono">
-                30 audios · 12 dev (3/sem) · 4 resúmenes (1/sem) · 4 sociales (1/sem) ·{' '}
-                {MONTHLY_TARGETS.EVIDENCIAS} fotos
+                30 audios · 12 dev (3/sem) · 4 resúmenes · 4 sociales ·{' '}
+                {MONTHLY_TARGETS.EVIDENCIAS} fotos · 1+ diezmo/mes
               </span>
             </div>
 
@@ -1767,7 +1782,10 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
                         </div>
                         <div className="text-[11px] font-mono tabular-nums text-slate-600 mt-0.5">
                           Fotos: {row.evidencias}/{MONTHLY_TARGETS.EVIDENCIAS} ({row.devCaptures}{' '}
-                          devocional · {row.socialPhotos} social)
+                          devocional · {row.socialPhotos} social) · Diezmo:{' '}
+                          <span className={row.diezmos >= 1 ? 'text-emerald-700 font-semibold' : ''}>
+                            {row.diezmos >= 1 ? 'Sí (10%)' : 'Pendiente (0%)'}
+                          </span>
                         </div>
                       </td>
 
@@ -1777,7 +1795,7 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
                         </div>
                         <div className="text-[11px] font-mono tabular-nums text-slate-400">
                           {row.audioPts}+{row.devPts}+{row.readingPts}+{row.socialPts}+
-                          {row.evidencePts} pts
+                          {row.evidencePts}+{row.diezmoPts} pts
                         </div>
                       </td>
 

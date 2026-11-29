@@ -852,6 +852,7 @@ function AppShell() {
     resumenLecturaDone: boolean;
     resumenLecturaTema: string;
     reunionSocialDone: boolean;
+    diezmoDone?: boolean;
   }) => {
     if (!firebaseUser || !leaderProfile) return;
     const monthKey = getMonthKeyFromWeekKey(selectedWeek);
@@ -880,6 +881,7 @@ function AppShell() {
     resumenLecturaDone: boolean;
     resumenLecturaTema: string;
     reunionSocialDone: boolean;
+    diezmoDone?: boolean;
   }) => {
     if (!firebaseUser || !ownMemberRecord) return;
     const monthKey = getMonthKeyFromWeekKey(selectedWeek);

@@ -121,6 +121,7 @@ export function buildWorkReportPayload(params: {
   let totalDevocionales = 0;
   let totalResumenes = 0;
   let totalSociales = 0;
+  let totalDiezmos = 0;
   let pointsSum = 0;
 
   const memberDetails: WorkReportMemberDetail[] = [];
@@ -139,11 +140,13 @@ export function buildWorkReportPayload(params: {
     let devocionales = 0;
     let resumenes = 0;
     let sociales = 0;
+    let diezmos = 0;
     for (const l of logs) {
       audios += l.audioDiarioCount;
       devocionales += l.devocionalesCount;
       if (l.resumenLecturaDone) resumenes += 1;
       if (l.reunionSocialDone) sociales += 1;
+      if (l.diezmoDone) diezmos += 1;
     }
 
     const seenEvIds = new Set<string>();
@@ -166,12 +169,14 @@ export function buildWorkReportPayload(params: {
       resumenes,
       sociales,
       evidencias,
+      diezmos,
     });
 
     totalAudios += audios;
     totalDevocionales += devocionales;
     totalResumenes += resumenes;
     totalSociales += sociales;
+    if (diezmos >= 1) totalDiezmos += 1;
     pointsSum += pts.totalPoints;
 
     const levelPct = getLeaderOfferingPercentage(finalLevel, fundDistribution);
@@ -204,6 +209,7 @@ export function buildWorkReportPayload(params: {
       resumenes,
       sociales,
       evidencias,
+      diezmos,
       totalPoints: pts.totalPoints,
       monthlyOfferingAmount,
     });
@@ -271,6 +277,7 @@ export function buildWorkReportPayload(params: {
         resumenes: lineMembers.reduce((acc, m) => acc + m.resumenes, 0),
         sociales: lineMembers.reduce((acc, m) => acc + m.sociales, 0),
         evidencias: lineEvCount,
+        diezmos: lineMembers.filter((m) => (m.diezmos ?? 0) >= 1).length,
         offeringsTotal:
           Math.round((offeringsByLine.get(lineName)?.total || 0) * 100) / 100,
       };
@@ -390,6 +397,7 @@ export function buildWorkReportPayload(params: {
       totalResumenes,
       totalSociales,
       totalEvidencias: monthEvidences.length,
+      totalDiezmos,
     },
     fundSummary: {
       totalOfferings,

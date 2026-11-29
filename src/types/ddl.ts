@@ -136,6 +136,7 @@ export interface WeeklyProgress {
   resumenLecturaDone: boolean;
   resumenLecturaTema: string;
   reunionSocialDone: boolean;
+  diezmoDone?: boolean;
   memberUid?: string;
   uplineUids?: string[];
   branchId?: string;
@@ -312,6 +313,7 @@ export interface WorkReportLineSummary {
   resumenes: number;
   sociales: number;
   evidencias: number;
+  diezmos?: number;
   offeringsTotal: number;
 }
 
@@ -329,6 +331,7 @@ export interface WorkReportMemberDetail {
   resumenes: number;
   sociales: number;
   evidencias: number;
+  diezmos?: number;
   totalPoints: number;
   monthlyOfferingAmount: number;
 }
@@ -384,6 +387,7 @@ export interface WorkReport {
     totalResumenes: number;
     totalSociales: number;
     totalEvidencias: number;
+    totalDiezmos?: number;
   };
   fundSummary: {
     totalOfferings: number;
@@ -566,6 +570,7 @@ export const MONTHLY_TARGETS = {
   RESUMENES: 4,
   REUNIONES_SOCIALES: 4,
   EVIDENCIAS: 4,
+  DIEZMOS: 1,
   MAX_POINTS: 100,
 } as const;
 
@@ -577,7 +582,7 @@ export interface QualificationTier {
   summary: string;
 }
 
-// Escalafón mensual de calificación (90% modelo educativo + 10% evidencias fotográficas = 100 pts)
+// Escalafón mensual de calificación (80% modelo educativo + 10% evidencias fotográficas + 10% Diezmo = 100 pts)
 export const QUALIFICATION_TIERS: QualificationTier[] = [
   {
     level: 'Oyente',
@@ -591,28 +596,28 @@ export const QUALIFICATION_TIERS: QualificationTier[] = [
     minPoints: 30,
     maxPoints: 54,
     pctRange: '30% – 54%',
-    summary: 'Participación inicial en audios y devocionales virtuales.',
+    summary: 'Participación inicial en audios, devocionales virtuales y diezmo mensual.',
   },
   {
     level: 'Discípulo',
     minPoints: 55,
     maxPoints: 74,
     pctRange: '55% – 74%',
-    summary: 'Constancia en los pilares educativos del mes y registro inicial de fotos.',
+    summary: 'Constancia en pilares educativos del mes, registro inicial de fotos y diezmo.',
   },
   {
     level: 'Líder de Línea',
     minPoints: 75,
     maxPoints: 89,
     pctRange: '75% – 89%',
-    summary: 'Alto cumplimiento hacia 30 audios, 12 devocionales, 4 resúmenes, 4 sociales y 4 fotos.',
+    summary: 'Alto cumplimiento hacia 30 audios, 12 devocionales, 4 resúmenes, 4 sociales, 4 fotos y diezmo mensual.',
   },
   {
     level: 'Líder Pastoral',
     minPoints: 90,
     maxPoints: 100,
     pctRange: '90% – 100%',
-    summary: 'Excelencia mensual completa (90% pilares + 10% con 4 evidencias fotográficas).',
+    summary: 'Excelencia mensual completa (80% pilares educativos + 10% 4 fotos + 10% Diezmo del mes).',
   },
 ];
 
@@ -622,6 +627,7 @@ export function calculateMonthlyQualificationPoints(counts: {
   resumenes: number;
   sociales: number;
   evidencias: number;
+  diezmos?: number;
 }): {
   totalPoints: number;
   audioPts: number;
@@ -629,22 +635,26 @@ export function calculateMonthlyQualificationPoints(counts: {
   readingPts: number;
   socialPts: number;
   evidencePts: number;
+  diezmoPts: number;
 } {
-  const audioRaw = Math.min(1, Math.max(0, counts.audios) / MONTHLY_TARGETS.AUDIOS) * 22.5;
-  const devRaw = Math.min(1, Math.max(0, counts.devocionales) / MONTHLY_TARGETS.DEVOCIONALES) * 22.5;
-  const readingRaw = Math.min(1, Math.max(0, counts.resumenes) / MONTHLY_TARGETS.RESUMENES) * 22.5;
+  const audioRaw = Math.min(1, Math.max(0, counts.audios) / MONTHLY_TARGETS.AUDIOS) * 20;
+  const devRaw = Math.min(1, Math.max(0, counts.devocionales) / MONTHLY_TARGETS.DEVOCIONALES) * 20;
+  const readingRaw = Math.min(1, Math.max(0, counts.resumenes) / MONTHLY_TARGETS.RESUMENES) * 20;
   const socialRaw =
-    Math.min(1, Math.max(0, counts.sociales) / MONTHLY_TARGETS.REUNIONES_SOCIALES) * 22.5;
+    Math.min(1, Math.max(0, counts.sociales) / MONTHLY_TARGETS.REUNIONES_SOCIALES) * 20;
   const evidenceRaw =
     Math.min(1, Math.max(0, counts.evidencias) / MONTHLY_TARGETS.EVIDENCIAS) * 10;
+  const diezmoRaw =
+    Math.max(0, counts.diezmos ?? 0) >= MONTHLY_TARGETS.DIEZMOS ? 10 : 0;
 
   return {
-    totalPoints: Math.round(audioRaw + devRaw + readingRaw + socialRaw + evidenceRaw),
+    totalPoints: Math.round(audioRaw + devRaw + readingRaw + socialRaw + evidenceRaw + diezmoRaw),
     audioPts: Math.round(audioRaw * 10) / 10,
     devPts: Math.round(devRaw * 10) / 10,
     readingPts: Math.round(readingRaw * 10) / 10,
     socialPts: Math.round(socialRaw * 10) / 10,
     evidencePts: Math.round(evidenceRaw * 10) / 10,
+    diezmoPts: diezmoRaw,
   };
 }
 
@@ -944,6 +954,7 @@ export function computeMemberMonthlyQualifiedLevel(params: {
   let devocionales = 0;
   let resumenes = 0;
   let sociales = 0;
+  let diezmos = 0;
 
   for (const l of params.progressLogs) {
     if (l.memberId !== params.member.id) continue;
@@ -954,6 +965,7 @@ export function computeMemberMonthlyQualifiedLevel(params: {
     devocionales += l.devocionalesCount;
     if (l.resumenLecturaDone) resumenes += 1;
     if (l.reunionSocialDone) sociales += 1;
+    if (l.diezmoDone) diezmos += 1;
   }
 
   const seenEvIds = new Set<string>();
@@ -976,6 +988,7 @@ export function computeMemberMonthlyQualifiedLevel(params: {
     resumenes,
     sociales,
     evidencias: seenEvIds.size,
+    diezmos,
   });
 
   return {
