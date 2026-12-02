@@ -26,11 +26,13 @@ import { auth } from './firebase/config';
 import {
   applyLeaderQualifiedLevel,
   batchApplyMemberLevels,
+  computeMemberAncestorUplines,
   createFilialBranch,
   createNetworkMember,
   createOfferingRecord,
   createWorkEvidence,
   deleteFilialBranch,
+  deleteMonthlyEvidences,
   deleteNetworkMember,
   deleteNotificationItem,
   deleteOfferingRecord,
@@ -61,8 +63,10 @@ import {
   subscribeToOfferings,
   subscribeToOwnLeaderPayouts,
   subscribeToOwnLinkedRecord,
+  subscribeToSponsoredProgressFallback,
   subscribeToWeeklyProgress,
   subscribeToWorkReports,
+  syncDocumentUplineUids,
   syncLeaderMonthlyPayouts,
   syncMonthlyFundPools,
   syncOwnProfileLeadershipLevel,
@@ -120,7 +124,8 @@ function AppShell() {
   const [profileLoading, setProfileLoading] = useState(false);
 
   const [members, setMembers] = useState<NetworkMember[]>([]);
-  const [progressLogs, setProgressLogs] = useState<WeeklyProgress[]>([]);
+  const [baseProgressLogs, setBaseProgressLogs] = useState<WeeklyProgress[]>([]);
+  const [sponsoredFallbackLogs, setSponsoredFallbackLogs] = useState<WeeklyProgress[]>([]);
   const [evidences, setEvidences] = useState<WorkEvidence[]>([]);
   const [ownMemberRecord, setOwnMemberRecord] = useState<NetworkMember | null>(null);
   const [ownProgressLogs, setOwnProgressLogs] = useState<WeeklyProgress[]>([]);
@@ -146,6 +151,7 @@ function AppShell() {
   const [asyncError, setAsyncError] = useState<Error | null>(null);
   const lastPayoutFingerprintRef = useRef<string>('');
   const lastPoolFingerprintRef = useRef<string>('');
+  const backfilledUplineSigsRef = useRef<Set<string>>(new Set());
 
   const [activeSection, setActiveSection] = useState<AppSection>('overview');
   const recentWeeks = useMemo(() => getRecentWeekKeys(6), []);
@@ -211,7 +217,8 @@ function AppShell() {
         setLeaderProfile(null);
         setPrivateContact(null);
         setMembers([]);
-        setProgressLogs([]);
+        setBaseProgressLogs([]);
+        setSponsoredFallbackLogs([]);
         setEvidences([]);
         setOwnMemberRecord(null);
         setOwnProgressLogs([]);
@@ -233,6 +240,7 @@ function AppShell() {
         setFundDistribution({ ...DEFAULT_FUND_DISTRIBUTION });
         lastPayoutFingerprintRef.current = '';
         lastPoolFingerprintRef.current = '';
+        backfilledUplineSigsRef.current.clear();
         setAuthReady(true);
         return;
       }
@@ -287,7 +295,7 @@ function AppShell() {
     const unsubProgress = subscribeToWeeklyProgress(
       firebaseUser.uid,
       (items) => {
-        setProgressLogs(items);
+        setBaseProgressLogs(items);
         progressReady = true;
         checkAllLoaded();
       },
@@ -326,6 +334,183 @@ function AppShell() {
       if (unsubOwnRecord) unsubOwnRecord();
     };
   }, [authReady, firebaseUser, leaderProfile, recentWeeks]);
+
+  const directSponsoredFallbackIdsKey = useMemo(() => {
+    if (!firebaseUser || !leaderProfile?.linkedMemberId) return '';
+    return members
+      .filter(
+        (m) =>
+          m.sponsorMemberId === leaderProfile.linkedMemberId &&
+          m.leaderUid !== firebaseUser.uid &&
+          !(m.uplineUids ?? []).includes(firebaseUser.uid)
+      )
+      .map((m) => m.id)
+      .sort()
+      .join('|');
+  }, [members, firebaseUser, leaderProfile]);
+
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !leaderProfile || !directSponsoredFallbackIdsKey) {
+      setSponsoredFallbackLogs([]);
+      return;
+    }
+    const ids = directSponsoredFallbackIdsKey.split('|').filter(Boolean);
+    const unsub = subscribeToSponsoredProgressFallback(
+      ids,
+      recentWeeks,
+      setSponsoredFallbackLogs
+    );
+    return () => unsub();
+  }, [authReady, firebaseUser, leaderProfile, directSponsoredFallbackIdsKey, recentWeeks]);
+
+  const progressLogs = useMemo(() => {
+    if (sponsoredFallbackLogs.length === 0) return baseProgressLogs;
+    const merged = new Map<string, WeeklyProgress>();
+    for (const l of sponsoredFallbackLogs) merged.set(l.id, l);
+    for (const l of baseProgressLogs) merged.set(l.id, l);
+    return Array.from(merged.values());
+  }, [baseProgressLogs, sponsoredFallbackLogs]);
+
+  // Automatic idempotent backfill of missing sponsor-chain uplineUids on members, progressLogs, and evidences
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !leaderProfile || dataLoading) {
+      return;
+    }
+
+    const membersById = new Map<string, NetworkMember>();
+    for (const m of members) membersById.set(m.id, m);
+    if (ownMemberRecord) membersById.set(ownMemberRecord.id, ownMemberRecord);
+
+    const memberUpdates: { memberId: string; uplineUids: string[] }[] = [];
+    const progressUpdates: { progressId: string; uplineUids: string[] }[] = [];
+    const evidenceUpdates: { evidenceId: string; uplineUids: string[] }[] = [];
+    const attemptedSigs: string[] = [];
+
+    for (const m of members) {
+      const canSync =
+        m.leaderUid === firebaseUser.uid ||
+        (isPastoralRole && (m.uplineUids ?? []).includes(firebaseUser.uid));
+      if (!canSync) continue;
+
+      const current = m.uplineUids ?? [];
+      if (current.length >= 15) continue;
+
+      const expected = computeMemberAncestorUplines({
+        sponsorMemberId: m.sponsorMemberId,
+        members,
+        leader: leaderProfile,
+        ownMemberRecord,
+        selfMemberId: m.id,
+        selfLinkedUid: m.linkedUid,
+        ownerLeaderUid: m.leaderUid,
+      });
+
+      const missing = expected.filter((u) => !current.includes(u));
+      if (missing.length === 0) continue;
+
+      const nextUplines = [...current, ...missing].slice(0, 15);
+      const sig = `m:${m.id}:${nextUplines.join(',')}`;
+      if (backfilledUplineSigsRef.current.has(sig)) continue;
+      backfilledUplineSigsRef.current.add(sig);
+      attemptedSigs.push(sig);
+      memberUpdates.push({ memberId: m.id, uplineUids: nextUplines });
+    }
+
+    for (const log of baseProgressLogs) {
+      const member = membersById.get(log.memberId);
+      if (!member) continue;
+      const canSync =
+        log.leaderUid === firebaseUser.uid ||
+        (isPastoralRole && (member.uplineUids ?? []).includes(firebaseUser.uid));
+      if (!canSync) continue;
+
+      const current = log.uplineUids ?? [];
+      if (current.length >= 15) continue;
+
+      const ancestorUplines = computeMemberAncestorUplines({
+        sponsorMemberId: member.sponsorMemberId,
+        members,
+        leader: leaderProfile,
+        ownMemberRecord,
+        selfMemberId: member.id,
+        selfLinkedUid: member.linkedUid,
+        ownerLeaderUid: log.leaderUid,
+      });
+      const expected = Array.from(
+        new Set([...(member.uplineUids ?? []), ...ancestorUplines])
+      ).filter((u) => u && u !== log.leaderUid);
+
+      const missing = expected.filter((u) => !current.includes(u));
+      if (missing.length === 0) continue;
+
+      const nextUplines = [...current, ...missing].slice(0, 15);
+      const sig = `p:${log.id}:${nextUplines.join(',')}`;
+      if (backfilledUplineSigsRef.current.has(sig)) continue;
+      backfilledUplineSigsRef.current.add(sig);
+      attemptedSigs.push(sig);
+      progressUpdates.push({ progressId: log.id, uplineUids: nextUplines });
+    }
+
+    for (const ev of evidences) {
+      if (ev.leaderUid !== firebaseUser.uid || ev.memberId === 'GENERAL') continue;
+      const targetMember = membersById.get(ev.memberId);
+      if (!targetMember) continue;
+
+      const current = ev.uplineUids ?? [];
+      if (current.length >= 15) continue;
+
+      const desired = Array.from(
+        new Set([
+          ...(leaderProfile.uplineUids ?? []),
+          ...(ownMemberRecord?.uplineUids ?? []),
+          ...(ownMemberRecord && ownMemberRecord.leaderUid !== firebaseUser.uid
+            ? [ownMemberRecord.leaderUid]
+            : []),
+          ...(targetMember.uplineUids ?? []),
+          ...(targetMember.leaderUid !== firebaseUser.uid ? [targetMember.leaderUid] : []),
+          ...(targetMember.linkedUid && targetMember.linkedUid !== firebaseUser.uid
+            ? [targetMember.linkedUid]
+            : []),
+        ])
+      ).filter((u) => u && u !== ev.leaderUid);
+
+      const missing = desired.filter((u) => !current.includes(u));
+      if (missing.length === 0) continue;
+
+      const nextUplines = [...current, ...missing].slice(0, 15);
+      const sig = `e:${ev.id}:${nextUplines.join(',')}`;
+      if (backfilledUplineSigsRef.current.has(sig)) continue;
+      backfilledUplineSigsRef.current.add(sig);
+      attemptedSigs.push(sig);
+      evidenceUpdates.push({ evidenceId: ev.id, uplineUids: nextUplines });
+    }
+
+    if (
+      memberUpdates.length > 0 ||
+      progressUpdates.length > 0 ||
+      evidenceUpdates.length > 0
+    ) {
+      void syncDocumentUplineUids({
+        memberUpdates,
+        progressUpdates,
+        evidenceUpdates,
+      }).catch(() => {
+        for (const sig of attemptedSigs) {
+          backfilledUplineSigsRef.current.delete(sig);
+        }
+      });
+    }
+  }, [
+    authReady,
+    firebaseUser,
+    leaderProfile,
+    isPastoralRole,
+    dataLoading,
+    members,
+    baseProgressLogs,
+    evidences,
+    ownMemberRecord,
+  ]);
 
   useEffect(() => {
     if (!authReady || !firebaseUser || !leaderProfile) {
@@ -617,7 +802,8 @@ function AppShell() {
       !leaderProfile ||
       !isPastoralRole ||
       dataLoading ||
-      fundLoading
+      fundLoading ||
+      reportsLoading
     ) {
       return;
     }
@@ -661,6 +847,20 @@ function AppShell() {
 
     monthTotals.forEach((rawTotalGeneral, monthKey) => {
       const totalGeneral = Math.round(Math.max(0, rawTotalGeneral) * 100) / 100;
+      const hasLiveEvidencesForMonth = evidences.some(
+        (ev) => ev.eventDate.slice(0, 7) === monthKey
+      );
+      const savedClosedReport =
+        closedMonthsMap.get(monthKey) && !hasLiveEvidencesForMonth
+          ? workReports.find((r) => r.monthKey === monthKey)
+          : undefined;
+      const archivedEvidenceByMemberId = new Map<string, number>();
+      if (savedClosedReport) {
+        for (const md of savedClosedReport.memberDetails) {
+          archivedEvidenceByMemberId.set(md.memberId, md.evidencias);
+        }
+      }
+
       const resolvedLevelByMemberId = new Map<string, LeadershipLevel>();
       const countsByLevel = new Map<LeadershipLevel, number>();
       for (const m of activeMembers) {
@@ -669,6 +869,7 @@ function AppShell() {
           progressLogs,
           evidences,
           monthKey,
+          archivedEvidenceCount: archivedEvidenceByMemberId.get(m.id),
         });
         resolvedLevelByMemberId.set(m.id, level);
         countsByLevel.set(level, (countsByLevel.get(level) || 0) + 1);
@@ -744,11 +945,14 @@ function AppShell() {
     isPastoralRole,
     dataLoading,
     fundLoading,
+    reportsLoading,
     members,
     progressLogs,
     evidences,
     offerings,
     fundDistribution,
+    closedMonthsMap,
+    workReports,
   ]);
 
   const handleOpenNewMember = (sponsorId: string = 'ROOT') => {
@@ -776,6 +980,16 @@ function AppShell() {
   }) => {
     if (!firebaseUser || !leaderProfile) return;
     if (editingMember) {
+      const nextUplines = computeMemberAncestorUplines({
+        sponsorMemberId: data.sponsorMemberId,
+        members,
+        leader: leaderProfile,
+        ownMemberRecord,
+        selfMemberId: editingMember.id,
+        selfLinkedUid: editingMember.linkedUid,
+        ownerLeaderUid: editingMember.leaderUid,
+      });
+
       await updateNetworkMember(editingMember.id, {
         fullName: data.fullName,
         leadershipLevel: data.leadershipLevel,
@@ -785,8 +999,78 @@ function AppShell() {
         phone: data.phone,
         notes: data.notes,
         joinedDate: data.joinedDate,
+        uplineUids: nextUplines,
       });
+
+      if (data.sponsorMemberId !== editingMember.sponsorMemberId) {
+        const updatedSelf: NetworkMember = {
+          ...editingMember,
+          sponsorMemberId: data.sponsorMemberId,
+          uplineUids: nextUplines,
+        };
+        const projectedMembers = members.map((m) =>
+          m.id === editingMember.id ? updatedSelf : m
+        );
+        const subtreeIds = new Set<string>([editingMember.id]);
+        let added = true;
+        while (added) {
+          added = false;
+          for (const m of projectedMembers) {
+            if (subtreeIds.has(m.sponsorMemberId) && !subtreeIds.has(m.id)) {
+              subtreeIds.add(m.id);
+              added = true;
+            }
+          }
+        }
+        subtreeIds.delete(editingMember.id);
+
+        const descendantUpdates: { memberId: string; uplineUids: string[] }[] = [];
+        const descendantUplineMap = new Map<string, string[]>();
+        descendantUplineMap.set(editingMember.id, nextUplines);
+
+        for (const m of projectedMembers) {
+          if (!subtreeIds.has(m.id) || m.leaderUid !== firebaseUser.uid) continue;
+          const recomputed = computeMemberAncestorUplines({
+            sponsorMemberId: m.sponsorMemberId,
+            members: projectedMembers,
+            leader: leaderProfile,
+            ownMemberRecord,
+            selfMemberId: m.id,
+            selfLinkedUid: m.linkedUid,
+            ownerLeaderUid: m.leaderUid,
+          });
+          descendantUpdates.push({ memberId: m.id, uplineUids: recomputed });
+          descendantUplineMap.set(m.id, recomputed);
+        }
+
+        const progressUpdates = baseProgressLogs
+          .filter(
+            (l) =>
+              l.leaderUid === firebaseUser.uid &&
+              (l.memberId === editingMember.id || subtreeIds.has(l.memberId))
+          )
+          .map((l) => ({
+            progressId: l.id,
+            uplineUids: descendantUplineMap.get(l.memberId) ?? nextUplines,
+          }));
+
+        if (descendantUpdates.length > 0 || progressUpdates.length > 0) {
+          await syncDocumentUplineUids({
+            memberUpdates: descendantUpdates,
+            progressUpdates,
+            evidenceUpdates: [],
+          });
+        }
+      }
     } else {
+      const resolvedUplines = computeMemberAncestorUplines({
+        sponsorMemberId: data.sponsorMemberId,
+        members,
+        leader: leaderProfile,
+        ownMemberRecord,
+        ownerLeaderUid: firebaseUser.uid,
+      });
+
       const newMemberId = await createNetworkMember({
         leaderUid: firebaseUser.uid,
         fullName: data.fullName,
@@ -797,7 +1081,7 @@ function AppShell() {
         phone: data.phone,
         notes: data.notes,
         joinedDate: data.joinedDate,
-        uplineUids: leaderProfile.uplineUids ?? [],
+        uplineUids: resolvedUplines,
         branchId: leaderProfile.branchId,
         generalPastorUid: leaderProfile.generalPastorUid,
       });
@@ -820,11 +1104,14 @@ function AppShell() {
             phone: data.phone,
             notes: data.notes,
             joinedDate: data.joinedDate,
+            uplineUids: resolvedUplines,
             branchId: leaderProfile.branchId,
             generalPastorUid: leaderProfile.generalPastorUid,
             createdAt: nowPlaceholder,
             updatedAt: nowPlaceholder,
           },
+          members,
+          ownMemberRecord,
         });
       }
     }
@@ -842,7 +1129,12 @@ function AppShell() {
 
   const handleGenerateInvite = async (member: NetworkMember): Promise<string> => {
     if (!leaderProfile) throw new Error('Perfil no disponible.');
-    return generateMemberInvitationCode({ leader: leaderProfile, member });
+    return generateMemberInvitationCode({
+      leader: leaderProfile,
+      member,
+      members,
+      ownMemberRecord,
+    });
   };
 
   const handleSaveWeeklyProgress = async (params: {
@@ -864,11 +1156,28 @@ function AppShell() {
     }
 
     const targetMember = members.find((m) => m.id === params.memberId);
+    const resolvedUplines = targetMember
+      ? Array.from(
+          new Set([
+            ...(targetMember.uplineUids ?? []),
+            ...computeMemberAncestorUplines({
+              sponsorMemberId: targetMember.sponsorMemberId,
+              members,
+              leader: leaderProfile,
+              ownMemberRecord,
+              selfMemberId: targetMember.id,
+              selfLinkedUid: targetMember.linkedUid,
+              ownerLeaderUid: targetMember.leaderUid,
+            }),
+          ])
+        )
+      : leaderProfile.uplineUids ?? [];
+
     await upsertWeeklyProgress({
       leaderUid: targetMember?.leaderUid || firebaseUser.uid,
       weekKey: selectedWeek,
       memberUid: targetMember?.linkedUid || '',
-      uplineUids: targetMember?.uplineUids ?? leaderProfile.uplineUids ?? [],
+      uplineUids: resolvedUplines,
       branchId: targetMember?.branchId ?? leaderProfile.branchId,
       generalPastorUid: targetMember?.generalPastorUid ?? leaderProfile.generalPastorUid,
       ...params,
@@ -1006,6 +1315,7 @@ function AppShell() {
       offerings,
       fundDistribution,
       levelOverrides: overrideMap.size > 0 ? overrideMap : undefined,
+      archivedReport: workReports.find((r) => r.monthKey === monthKey),
     });
 
     await saveWorkReport(payload);
@@ -1016,14 +1326,15 @@ function AppShell() {
     monthKey: string,
     closed: boolean,
     appliedOverrides?: { memberId: string; leadershipLevel: LeadershipLevel }[]
-  ) => {
-    if (!leaderProfile) return;
+  ): Promise<{ deletedPhotosCount: number }> => {
+    if (!leaderProfile) return { deletedPhotosCount: 0 };
     await setMonthClosureStatus({
       pastor: leaderProfile,
       monthKey,
       closed,
     });
     if (closed) {
+      // 1. Snapshot evidences, scores, levels, and offerings into WorkReport BEFORE deleting photos
       const reportPayload = await handleGenerateWorkReport(
         monthKey,
         true,
@@ -1058,7 +1369,30 @@ function AppShell() {
           });
         }
       }
+
+      // 2. Delete all evidence photographs of the closed month
+      const monthEvidenceIds = evidences
+        .filter((ev) => ev.eventDate.slice(0, 7) === monthKey)
+        .map((ev) => ev.id);
+      const deletedPhotosCount =
+        monthEvidenceIds.length > 0 ? await deleteMonthlyEvidences(monthEvidenceIds) : 0;
+      return { deletedPhotosCount };
     }
+    return { deletedPhotosCount: 0 };
+  };
+
+  const handlePurgeClosedMonthEvidences = async (monthKey: string): Promise<number> => {
+    if (!leaderProfile || !isPastoralRole) return 0;
+    if (!closedMonthsMap.get(monthKey)) {
+      throw new Error('Solo se pueden eliminar fotografías de un mes que ya esté cerrado.');
+    }
+    const monthEvidenceIds = evidences
+      .filter((ev) => ev.eventDate.slice(0, 7) === monthKey)
+      .map((ev) => ev.id);
+    if (monthEvidenceIds.length === 0) return 0;
+
+    await handleGenerateWorkReport(monthKey, true);
+    return deleteMonthlyEvidences(monthEvidenceIds);
   };
 
   const handleUpdateLeaderProfile = async (data: {
@@ -1274,6 +1608,7 @@ function AppShell() {
             ownMemberRecord={ownMemberRecord}
             ownProgressLogs={ownProgressLogs}
             closedMonths={closedMonthsMap}
+            workReports={isPastoralRole ? workReports : []}
             offerings={isPastoralRole ? offerings : []}
             ownPayouts={ownPayouts}
             monthlyFundPools={monthlyFundPools}
@@ -1306,6 +1641,9 @@ function AppShell() {
             onFinishTestOverride={handleFinishPastoralTestEarly}
             onApplyLeaderLevel={handleApplyLeaderLevel}
             onToggleMonthClosure={handleToggleMonthClosure}
+            onPurgeClosedMonthEvidences={
+              isPastoralRole ? handlePurgeClosedMonthEvidences : undefined
+            }
           />
         )}
 
@@ -1369,8 +1707,12 @@ function AppShell() {
             currentLeaderUid={leaderProfile.uid}
             isPastoralRole={isPastoralRole}
             closedMonths={closedMonthsMap}
+            workReports={isPastoralRole ? workReports : []}
             onOpenNewEvidence={() => setEvidenceModalOpen(true)}
             onDeleteEvidence={handleDeleteEvidence}
+            onPurgeClosedMonthEvidences={
+              isPastoralRole ? handlePurgeClosedMonthEvidences : undefined
+            }
           />
         )}
 

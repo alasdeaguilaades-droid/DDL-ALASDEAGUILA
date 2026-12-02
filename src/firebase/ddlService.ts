@@ -60,6 +60,94 @@ function sanitizeUidList(uids?: string[]): string[] {
   return unique.slice(-15);
 }
 
+export function computeMemberAncestorUplines(params: {
+  sponsorMemberId: string;
+  members: NetworkMember[];
+  leader: LeaderProfile;
+  ownMemberRecord?: NetworkMember | null;
+  selfMemberId?: string;
+  selfLinkedUid?: string;
+  ownerLeaderUid?: string;
+}): string[] {
+  const {
+    sponsorMemberId,
+    members,
+    leader,
+    ownMemberRecord,
+    selfMemberId,
+    selfLinkedUid,
+    ownerLeaderUid,
+  } = params;
+
+  const byId = new Map<string, NetworkMember>();
+  const byLinkedUid = new Map<string, NetworkMember>();
+  for (const m of members) {
+    byId.set(m.id, m);
+    if (m.linkedUid) {
+      byLinkedUid.set(m.linkedUid, m);
+    }
+  }
+
+  const collected = new Set<string>();
+  const addUid = (uid?: string) => {
+    if (!uid || !VALIDATION_LIMITS.ID_REGEX.test(uid)) return;
+    if (selfLinkedUid && uid === selfLinkedUid) return;
+    if (ownerLeaderUid && uid === ownerLeaderUid) return;
+    collected.add(uid);
+  };
+
+  for (const u of leader.uplineUids ?? []) addUid(u);
+  if (ownMemberRecord) {
+    for (const u of ownMemberRecord.uplineUids ?? []) addUid(u);
+    if (ownMemberRecord.leaderUid !== leader.uid) {
+      addUid(ownMemberRecord.leaderUid);
+    }
+  }
+  if (leader.sponsorLeaderUid) {
+    addUid(leader.sponsorLeaderUid);
+  }
+  if (ownerLeaderUid && ownerLeaderUid !== leader.uid) {
+    addUid(leader.uid);
+  }
+
+  const visited = new Set<string>();
+  if (selfMemberId) visited.add(selfMemberId);
+
+  let cursorId =
+    sponsorMemberId && sponsorMemberId !== 'ROOT'
+      ? sponsorMemberId
+      : ownerLeaderUid && byLinkedUid.has(ownerLeaderUid)
+        ? byLinkedUid.get(ownerLeaderUid)!.id
+        : 'ROOT';
+
+  while (cursorId && cursorId !== 'ROOT' && !visited.has(cursorId)) {
+    visited.add(cursorId);
+    const sponsor = byId.get(cursorId);
+    if (!sponsor) {
+      if (ownMemberRecord && ownMemberRecord.id === cursorId) {
+        addUid(ownMemberRecord.linkedUid);
+        addUid(ownMemberRecord.leaderUid);
+        for (const u of ownMemberRecord.uplineUids ?? []) addUid(u);
+      }
+      break;
+    }
+
+    addUid(sponsor.linkedUid);
+    addUid(sponsor.leaderUid);
+    for (const u of sponsor.uplineUids ?? []) addUid(u);
+
+    if (sponsor.sponsorMemberId && sponsor.sponsorMemberId !== 'ROOT') {
+      cursorId = sponsor.sponsorMemberId;
+    } else if (sponsor.leaderUid && byLinkedUid.has(sponsor.leaderUid)) {
+      cursorId = byLinkedUid.get(sponsor.leaderUid)!.id;
+    } else {
+      break;
+    }
+  }
+
+  return sanitizeUidList(Array.from(collected));
+}
+
 const INVITE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 function deriveFallbackBranchPrefix(branchId: string): string {
@@ -181,8 +269,10 @@ export async function lookupBranchInvitationByCode(
 export async function generateMemberInvitationCode(params: {
   leader: LeaderProfile;
   member: NetworkMember;
+  members?: NetworkMember[];
+  ownMemberRecord?: NetworkMember | null;
 }): Promise<string> {
-  const { leader, member } = params;
+  const { leader, member, members = [], ownMemberRecord } = params;
   if (member.linkedUid) {
     throw new Error('Este miembro ya tiene una cuenta vinculada en la plataforma.');
   }
@@ -223,6 +313,19 @@ export async function generateMemberInvitationCode(params: {
     throw new Error('No se pudo generar un código único. Intenta nuevamente.');
   }
 
+  const resolvedUplines = sanitizeUidList([
+    ...(member.uplineUids ?? []),
+    ...computeMemberAncestorUplines({
+      sponsorMemberId: member.sponsorMemberId,
+      members,
+      leader,
+      ownMemberRecord,
+      selfMemberId: member.id,
+      selfLinkedUid: member.linkedUid,
+      ownerLeaderUid: member.leaderUid,
+    }),
+  ]).slice(-14);
+
   const invPath = `invitations/${candidate}`;
   try {
     const batch = writeBatch(db);
@@ -230,7 +333,7 @@ export async function generateMemberInvitationCode(params: {
       code: candidate,
       issuerUid: leader.uid,
       issuerName: clampString(leader.displayName, VALIDATION_LIMITS.DISPLAY_NAME_MAX),
-      issuerUplineUids: sanitizeUidList(leader.uplineUids),
+      issuerUplineUids: resolvedUplines,
       memberId: member.id,
       memberName: clampString(member.fullName, VALIDATION_LIMITS.DISPLAY_NAME_MAX),
       lineName: clampString(member.lineName, VALIDATION_LIMITS.LINE_NAME_MAX),
@@ -552,12 +655,19 @@ export function subscribeToMembers(
   const path = 'members';
   const directMap = new Map<string, NetworkMember>();
   const downlineMap = new Map<string, NetworkMember>();
+  const sponsoredMap = new Map<string, NetworkMember>();
+  const validLinkedMemberId =
+    excludeMemberId && VALIDATION_LIMITS.ID_REGEX.test(excludeMemberId)
+      ? excludeMemberId
+      : '';
   let directReady = false;
   let downlineReady = false;
+  let sponsoredReady = !validLinkedMemberId;
 
   const emitMerged = () => {
-    if (!directReady || !downlineReady) return;
+    if (!directReady || !downlineReady || !sponsoredReady) return;
     const merged = new Map<string, NetworkMember>();
+    sponsoredMap.forEach((v, k) => merged.set(k, v));
     downlineMap.forEach((v, k) => merged.set(k, v));
     directMap.forEach((v, k) => merged.set(k, v));
     if (excludeMemberId) merged.delete(excludeMemberId);
@@ -600,9 +710,25 @@ export function subscribeToMembers(
     handleErr
   );
 
+  const unsubSponsored = validLinkedMemberId
+    ? onSnapshot(
+        query(collection(db, path), where('sponsorMemberId', '==', validLinkedMemberId)),
+        (snapshot) => {
+          sponsoredMap.clear();
+          for (const d of snapshot.docs) {
+            sponsoredMap.set(d.id, { id: d.id, ...(d.data() as Omit<NetworkMember, 'id'>) });
+          }
+          sponsoredReady = true;
+          emitMerged();
+        },
+        handleErr
+      )
+    : null;
+
   return () => {
     unsubDirect();
     unsubDownline();
+    if (unsubSponsored) unsubSponsored();
   };
 }
 
@@ -662,6 +788,60 @@ export function subscribeToWeeklyProgress(
   return () => {
     unsubDirect();
     unsubDownline();
+  };
+}
+
+export function subscribeToSponsoredProgressFallback(
+  memberIds: string[],
+  weeks: string[],
+  onData: (logs: WeeklyProgress[]) => void
+): () => void {
+  const cleanMemberIds = Array.from(
+    new Set(memberIds.filter((id) => VALIDATION_LIMITS.ID_REGEX.test(id)))
+  );
+  const cleanWeeks = Array.from(
+    new Set(weeks.filter((w) => VALIDATION_LIMITS.WEEK_REGEX.test(w)))
+  );
+
+  if (cleanMemberIds.length === 0 || cleanWeeks.length === 0) {
+    onData([]);
+    return () => {};
+  }
+
+  const logMap = new Map<string, WeeklyProgress>();
+  const emit = () => {
+    onData(Array.from(logMap.values()));
+  };
+
+  const unsubs: (() => void)[] = [];
+  for (const memberId of cleanMemberIds) {
+    for (const wk of cleanWeeks) {
+      const logId = `${memberId}_${wk}`;
+      const unsub = onSnapshot(
+        doc(db, 'weeklyProgress', logId),
+        (snap) => {
+          if (snap.exists()) {
+            logMap.set(snap.id, {
+              id: snap.id,
+              ...(snap.data() as Omit<WeeklyProgress, 'id'>),
+            });
+          } else {
+            logMap.delete(logId);
+          }
+          emit();
+        },
+        () => {
+          // Ignore missing or transient reads for pre-backfill progress docs
+        }
+      );
+      unsubs.push(unsub);
+    }
+  }
+
+  return () => {
+    for (const unsub of unsubs) {
+      unsub();
+    }
   };
 }
 
@@ -881,6 +1061,7 @@ export async function updateNetworkMember(
     phone: string;
     notes: string;
     joinedDate: string;
+    uplineUids?: string[];
   }
 ): Promise<void> {
   const fullName = clampString(params.fullName, VALIDATION_LIMITS.DISPLAY_NAME_MAX);
@@ -895,7 +1076,7 @@ export async function updateNetworkMember(
 
   const path = `members/${memberId}`;
   try {
-    await updateDoc(doc(db, 'members', memberId), {
+    const updatePayload: Record<string, unknown> = {
       fullName,
       leadershipLevel: params.leadershipLevel,
       sponsorMemberId,
@@ -905,9 +1086,53 @@ export async function updateNetworkMember(
       notes,
       joinedDate: params.joinedDate,
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (params.uplineUids !== undefined) {
+      updatePayload.uplineUids = sanitizeUidList(params.uplineUids);
+    }
+    await updateDoc(doc(db, 'members', memberId), updatePayload);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function syncDocumentUplineUids(params: {
+  memberUpdates: { memberId: string; uplineUids: string[] }[];
+  progressUpdates: { progressId: string; uplineUids: string[] }[];
+  evidenceUpdates: { evidenceId: string; uplineUids: string[] }[];
+}): Promise<void> {
+  const ops: Array<{ ref: ReturnType<typeof doc>; uplineUids: string[] }> = [];
+  for (const item of params.memberUpdates) {
+    ops.push({
+      ref: doc(db, 'members', item.memberId),
+      uplineUids: sanitizeUidList(item.uplineUids),
+    });
+  }
+  for (const item of params.progressUpdates) {
+    ops.push({
+      ref: doc(db, 'weeklyProgress', item.progressId),
+      uplineUids: sanitizeUidList(item.uplineUids),
+    });
+  }
+  for (const item of params.evidenceUpdates) {
+    ops.push({
+      ref: doc(db, 'evidences', item.evidenceId),
+      uplineUids: sanitizeUidList(item.uplineUids),
+    });
+  }
+  if (ops.length === 0) return;
+
+  const CHUNK = 400;
+  for (let i = 0; i < ops.length; i += CHUNK) {
+    const slice = ops.slice(i, i + CHUNK);
+    const batch = writeBatch(db);
+    for (const op of slice) {
+      batch.update(op.ref, {
+        uplineUids: op.uplineUids,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
   }
 }
 
@@ -1100,6 +1325,29 @@ export async function deleteWorkEvidence(evidenceId: string): Promise<void> {
   const path = `evidences/${evidenceId}`;
   try {
     await deleteDoc(doc(db, 'evidences', evidenceId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function deleteMonthlyEvidences(evidenceIds: string[]): Promise<number> {
+  const cleanIds = Array.from(
+    new Set(evidenceIds.filter((id) => Boolean(id) && VALIDATION_LIMITS.ID_REGEX.test(id)))
+  );
+  if (cleanIds.length === 0) return 0;
+
+  const path = 'evidences';
+  try {
+    const CHUNK = 400;
+    for (let i = 0; i < cleanIds.length; i += CHUNK) {
+      const slice = cleanIds.slice(i, i + CHUNK);
+      const batch = writeBatch(db);
+      for (const id of slice) {
+        batch.delete(doc(db, path, id));
+      }
+      await batch.commit();
+    }
+    return cleanIds.length;
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

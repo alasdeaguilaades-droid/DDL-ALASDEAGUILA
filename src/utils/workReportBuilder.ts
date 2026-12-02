@@ -38,6 +38,7 @@ export function buildWorkReportPayload(params: {
   offerings: OfferingRecord[];
   fundDistribution: FundDistributionPercentages;
   levelOverrides?: Map<string, LeadershipLevel>;
+  archivedReport?: WorkReport;
 }): WorkReportPayload {
   const {
     pastor,
@@ -49,6 +50,7 @@ export function buildWorkReportPayload(params: {
     offerings,
     fundDistribution,
     levelOverrides,
+    archivedReport,
   } = params;
 
   const pastorLevel: 'Pastor' | 'Pastor de Filial' =
@@ -71,6 +73,20 @@ export function buildWorkReportPayload(params: {
 
   const monthEvidences = evidences.filter((ev) => ev.eventDate.slice(0, 7) === monthKey);
   const monthOfferings = offerings.filter((off) => off.monthKey === monthKey);
+  const useArchivedEvidence =
+    monthClosed &&
+    monthEvidences.length === 0 &&
+    Boolean(archivedReport && archivedReport.evidenceSummary.totalCount > 0);
+  const archivedMemberEvidences = new Map<string, number>();
+  const archivedLineEvidences = new Map<string, number>();
+  if (useArchivedEvidence && archivedReport) {
+    for (const md of archivedReport.memberDetails) {
+      archivedMemberEvidences.set(md.memberId, md.evidencias);
+    }
+    for (const ld of archivedReport.linesBreakdown) {
+      archivedLineEvidences.set(ld.lineName, ld.evidencias);
+    }
+  }
 
   const totalOfferings =
     Math.round(
@@ -100,6 +116,9 @@ export function buildWorkReportPayload(params: {
         progressLogs,
         evidences,
         monthKey,
+        archivedEvidenceCount: useArchivedEvidence
+          ? archivedMemberEvidences.get(m.id)
+          : undefined,
       }).level;
     resolvedLevels.set(m.id, finalLevel);
     structureLevelCounts.set(finalLevel, (structureLevelCounts.get(finalLevel) || 0) + 1);
@@ -161,7 +180,12 @@ export function buildWorkReportPayload(params: {
         seenEvIds.add(ev.id);
       }
     }
-    const evidencias = seenEvIds.size;
+    const evidencias =
+      seenEvIds.size > 0
+        ? seenEvIds.size
+        : useArchivedEvidence
+          ? archivedMemberEvidences.get(m.id) ?? 0
+          : 0;
 
     const pts = calculateMonthlyQualificationPoints({
       audios,
@@ -260,11 +284,13 @@ export function buildWorkReportPayload(params: {
       const lineMembers = memberDetails.filter((m) => m.lineName === lineName);
       const activeCount = lineMembers.filter((m) => m.status !== 'Inactivo').length;
       const linePts = lineMembers.reduce((acc, m) => acc + m.totalPoints, 0);
-      const lineEvCount = monthEvidences.filter(
-        (ev) =>
-          ev.lineName === lineName ||
-          lineMembers.some((m) => m.memberId === ev.memberId)
-      ).length;
+      const lineEvCount = useArchivedEvidence
+        ? archivedLineEvidences.get(lineName) ?? 0
+        : monthEvidences.filter(
+            (ev) =>
+              ev.lineName === lineName ||
+              lineMembers.some((m) => m.memberId === ev.memberId)
+          ).length;
 
       return {
         lineName,
@@ -373,6 +399,20 @@ export function buildWorkReportPayload(params: {
     throw new Error('Solo el Pastor General o Pastor de Filial pueden generar Reportes de la Obra.');
   }
 
+  const resolvedEvidenceSummary =
+    useArchivedEvidence && archivedReport
+      ? archivedReport.evidenceSummary
+      : {
+          totalCount: monthEvidences.length,
+          byCategory,
+          items: evidenceItems,
+        };
+
+  const resolvedTotalEvidencias =
+    useArchivedEvidence && archivedReport
+      ? archivedReport.pillarsSummary.totalEvidencias
+      : monthEvidences.length;
+
   return {
     pastorUid: pastor.uid,
     pastorName: pastor.displayName.trim().slice(0, 100),
@@ -396,7 +436,7 @@ export function buildWorkReportPayload(params: {
       totalDevocionales,
       totalResumenes,
       totalSociales,
-      totalEvidencias: monthEvidences.length,
+      totalEvidencias: resolvedTotalEvidencias,
       totalDiezmos,
     },
     fundSummary: {
@@ -408,10 +448,6 @@ export function buildWorkReportPayload(params: {
     },
     linesBreakdown,
     memberDetails: memberDetails.slice(0, 500),
-    evidenceSummary: {
-      totalCount: monthEvidences.length,
-      byCategory,
-      items: evidenceItems,
-    },
+    evidenceSummary: resolvedEvidenceSummary,
   };
 }

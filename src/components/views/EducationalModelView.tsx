@@ -542,7 +542,11 @@ export const EducationalModelView: React.FC<EducationalModelViewProps> = ({
               <tbody className="divide-y divide-slate-200 text-sm">
                 {filteredMembers.map((member) => {
                   const isOwned = member.leaderUid === currentLeaderUid;
-                  const canEditRow = !lockedByClosure && (isOwned || isPastoralRole);
+                  const isDirectSponsored = Boolean(
+                    ownMemberRecord?.id && member.sponsorMemberId === ownMemberRecord.id
+                  );
+                  const canEditRow =
+                    !lockedByClosure && (isOwned || isPastoralRole || isDirectSponsored);
                   const log = progressMap.get(member.id);
                   const audioCount = log?.audioDiarioCount ?? 0;
                   const devCount = log?.devocionalesCount ?? 0;
@@ -566,9 +570,11 @@ export const EducationalModelView: React.FC<EducationalModelViewProps> = ({
                         <div className="text-xs text-slate-500">
                           {formatLeadershipLevelLabel(member.leadershipLevel)} · {member.lineName}
                           {!isOwned
-                            ? isPastoralRole
-                              ? ' · Sub-red (Permiso Pastoral)'
-                              : ' · Sub-red (solo lectura)'
+                            ? isDirectSponsored
+                              ? ' · Discípulo directo'
+                              : isPastoralRole
+                                ? ' · Sub-red (Permiso Pastoral)'
+                                : ' · Sub-red (solo lectura)'
                             : ''}
                         </div>
                       </td>

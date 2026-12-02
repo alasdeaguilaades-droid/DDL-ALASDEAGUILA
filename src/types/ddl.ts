@@ -947,6 +947,7 @@ export function computeMemberMonthlyQualifiedLevel(params: {
   progressLogs: WeeklyProgress[];
   evidences: WorkEvidence[];
   monthKey?: string;
+  archivedEvidenceCount?: number;
 }): { level: LeadershipLevel; totalPoints: number } {
   const monthKey = params.monthKey ?? getCurrentMonthKey();
   const seenWeekKeys = new Set<string>();
@@ -982,12 +983,15 @@ export function computeMemberMonthlyQualifiedLevel(params: {
     if (matches) seenEvIds.add(ev.id);
   }
 
+  const effectiveEvidencias =
+    seenEvIds.size > 0 ? seenEvIds.size : Math.max(0, Number(params.archivedEvidenceCount) || 0);
+
   const pts = calculateMonthlyQualificationPoints({
     audios,
     devocionales,
     resumenes,
     sociales,
-    evidencias: seenEvIds.size,
+    evidencias: effectiveEvidencias,
     diezmos,
   });
 
@@ -1002,6 +1006,7 @@ export function resolveMemberEffectiveLevelForMonth(params: {
   progressLogs: WeeklyProgress[];
   evidences: WorkEvidence[];
   monthKey?: string;
+  archivedEvidenceCount?: number;
 }): {
   level: LeadershipLevel;
   monthlyLevel: LeadershipLevel;
@@ -1018,6 +1023,7 @@ export function resolveMemberEffectiveLevelForMonth(params: {
     progressLogs: params.progressLogs,
     evidences: params.evidences,
     monthKey,
+    archivedEvidenceCount: params.archivedEvidenceCount,
   });
   const level: LeadershipLevel =
     isExempt || isTestActive ? params.member.leadershipLevel : monthly.level;

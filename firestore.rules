@@ -63,6 +63,13 @@ service cloud.firestore {
         get(/databases/$(database)/documents/leaders/$(request.auth.uid)).data.leadershipLevel == 'Pastor';
     }
 
+    function isDirectSponsorOf(memberData) {
+      return exists(/databases/$(database)/documents/leaders/$(request.auth.uid)) &&
+        'linkedMemberId' in get(/databases/$(database)/documents/leaders/$(request.auth.uid)).data &&
+        get(/databases/$(database)/documents/leaders/$(request.auth.uid)).data.linkedMemberId != '' &&
+        memberData.sponsorMemberId == get(/databases/$(database)/documents/leaders/$(request.auth.uid)).data.linkedMemberId;
+    }
+
     function isValidUidList(listVal) {
       return listVal is list && listVal.size() <= 15 && (listVal.size() == 0 || (listVal[0] is string && isValidId(listVal[0])));
     }
@@ -651,12 +658,14 @@ service cloud.firestore {
         existing().leaderUid == request.auth.uid ||
         ('linkedUid' in existing() && existing().linkedUid == request.auth.uid) ||
         ('uplineUids' in existing() && request.auth.uid in existing().uplineUids) ||
+        isDirectSponsorOf(existing()) ||
         (isGeneralPastor() && 'generalPastorUid' in existing() && existing().generalPastorUid == request.auth.uid)
       );
       allow list: if isVerifiedUser() && (
         existing().leaderUid == request.auth.uid ||
         ('linkedUid' in existing() && existing().linkedUid == request.auth.uid) ||
         ('uplineUids' in existing() && request.auth.uid in existing().uplineUids) ||
+        isDirectSponsorOf(existing()) ||
         ('generalPastorUid' in existing() && existing().generalPastorUid == request.auth.uid)
       );
       allow create: if isVerifiedUser() &&
@@ -670,7 +679,14 @@ service cloud.firestore {
           incoming().sponsorMemberId == 'ROOT' ||
           (
             exists(/databases/$(database)/documents/members/$(incoming().sponsorMemberId)) &&
-            get(/databases/$(database)/documents/members/$(incoming().sponsorMemberId)).data.leaderUid == request.auth.uid
+            (
+              get(/databases/$(database)/documents/members/$(incoming().sponsorMemberId)).data.leaderUid == request.auth.uid ||
+              (
+                'uplineUids' in get(/databases/$(database)/documents/members/$(incoming().sponsorMemberId)).data &&
+                request.auth.uid in get(/databases/$(database)/documents/members/$(incoming().sponsorMemberId)).data.uplineUids
+              ) ||
+              isDirectSponsorOf(get(/databases/$(database)/documents/members/$(incoming().sponsorMemberId)).data)
+            )
           )
         );
       allow update: if isVerifiedUser() &&
@@ -680,7 +696,7 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          // Action 1: Direct Leader Owner updates member profile or assigns inviteCode
+          // Action 1: Direct Leader Owner updates member profile, sponsor, uplineUids, or assigns inviteCode
           (
             existing().leaderUid == request.auth.uid &&
             (
@@ -693,11 +709,18 @@ service cloud.firestore {
               (
                 incoming().sponsorMemberId != memberId &&
                 exists(/databases/$(database)/documents/members/$(incoming().sponsorMemberId)) &&
-                get(/databases/$(database)/documents/members/$(incoming().sponsorMemberId)).data.leaderUid == request.auth.uid
+                (
+                  get(/databases/$(database)/documents/members/$(incoming().sponsorMemberId)).data.leaderUid == request.auth.uid ||
+                  (
+                    'uplineUids' in get(/databases/$(database)/documents/members/$(incoming().sponsorMemberId)).data &&
+                    request.auth.uid in get(/databases/$(database)/documents/members/$(incoming().sponsorMemberId)).data.uplineUids
+                  ) ||
+                  isDirectSponsorOf(get(/databases/$(database)/documents/members/$(incoming().sponsorMemberId)).data)
+                )
               )
             ) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'fullName', 'leadershipLevel', 'sponsorMemberId', 'lineName', 'status', 'phone', 'notes', 'joinedDate', 'inviteCode', 'updatedAt'
+              'fullName', 'leadershipLevel', 'sponsorMemberId', 'lineName', 'status', 'phone', 'notes', 'joinedDate', 'inviteCode', 'uplineUids', 'updatedAt'
             ])
           ) ||
           // Action 2: Invited User atomically claims their member record using valid invitation code as Oyente
@@ -744,6 +767,15 @@ service cloud.firestore {
             incoming().levelOverrideExpiresAtMs == 0 &&
             incoming().leadershipLevel in ['Oyente', 'Miembro', 'Discípulo', 'Líder de Línea', 'Líder Pastoral'] &&
             incoming().diff(existing()).affectedKeys().hasOnly(['leadershipLevel', 'levelOverrideDurationMin', 'levelOverrideExpiresAtMs', 'updatedAt'])
+          ) ||
+          // Action 5: Pastoral role synchronizes missing ancestor uplineUids on downline members without removing existing uplines
+          (
+            isPastoralRole() &&
+            'uplineUids' in existing() &&
+            request.auth.uid in existing().uplineUids &&
+            'uplineUids' in incoming() &&
+            incoming().uplineUids.hasAll(existing().uplineUids) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['uplineUids', 'updatedAt'])
           )
         );
       allow delete: if isVerifiedUser() && isValidId(memberId) && existing().leaderUid == request.auth.uid;
@@ -759,7 +791,10 @@ service cloud.firestore {
         (isGeneralPastor() && 'generalPastorUid' in existing() && existing().generalPastorUid == request.auth.uid) ||
         (
           exists(/databases/$(database)/documents/members/$(existing().memberId)) &&
-          get(/databases/$(database)/documents/members/$(existing().memberId)).data.linkedUid == request.auth.uid
+          (
+            get(/databases/$(database)/documents/members/$(existing().memberId)).data.linkedUid == request.auth.uid ||
+            isDirectSponsorOf(get(/databases/$(database)/documents/members/$(existing().memberId)).data)
+          )
         )
       );
       allow list: if isVerifiedUser() && (
@@ -784,6 +819,10 @@ service cloud.firestore {
             incoming().leaderUid == get(/databases/$(database)/documents/members/$(incoming().memberId)).data.leaderUid
           ) ||
           (
+            isDirectSponsorOf(get(/databases/$(database)/documents/members/$(incoming().memberId)).data) &&
+            incoming().leaderUid == get(/databases/$(database)/documents/members/$(incoming().memberId)).data.leaderUid
+          ) ||
+          (
             isPastoralRole() &&
             'uplineUids' in get(/databases/$(database)/documents/members/$(incoming().memberId)).data &&
             request.auth.uid in get(/databases/$(database)/documents/members/$(incoming().memberId)).data.uplineUids &&
@@ -802,7 +841,10 @@ service cloud.firestore {
           existing().leaderUid == request.auth.uid ||
           (
             exists(/databases/$(database)/documents/members/$(existing().memberId)) &&
-            get(/databases/$(database)/documents/members/$(existing().memberId)).data.linkedUid == request.auth.uid
+            (
+              get(/databases/$(database)/documents/members/$(existing().memberId)).data.linkedUid == request.auth.uid ||
+              isDirectSponsorOf(get(/databases/$(database)/documents/members/$(existing().memberId)).data)
+            )
           ) ||
           (
             isPastoralRole() &&
@@ -881,9 +923,12 @@ service cloud.firestore {
           )
         ) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'title', 'category', 'eventDate', 'memberId', 'lineName', 'description', 'imageDataUrl', 'updatedAt'
+          'title', 'category', 'eventDate', 'memberId', 'lineName', 'description', 'imageDataUrl', 'uplineUids', 'updatedAt'
         ]);
-      allow delete: if isVerifiedUser() && isValidId(evidenceId) && existing().leaderUid == request.auth.uid;
+      allow delete: if isVerifiedUser() && isValidId(evidenceId) && (
+        existing().leaderUid == request.auth.uid ||
+        (isPastoralRole() && 'uplineUids' in existing() && request.auth.uid in existing().uplineUids)
+      );
     }
 
     // 6. Invitation Codes for Non-Duplicating Member Linking (DDL-XXXXXX or FXX-XXXXXX)
@@ -1135,7 +1180,8 @@ service cloud.firestore {
           (
             'uplineUids' in get(/databases/$(database)/documents/members/$(incoming().recipientMemberId)).data &&
             request.auth.uid in get(/databases/$(database)/documents/members/$(incoming().recipientMemberId)).data.uplineUids
-          )
+          ) ||
+          isDirectSponsorOf(get(/databases/$(database)/documents/members/$(incoming().recipientMemberId)).data)
         ) &&
         (
           incoming().type == 'leader_announcement' ||

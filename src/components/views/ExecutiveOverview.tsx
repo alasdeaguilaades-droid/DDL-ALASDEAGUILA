@@ -61,6 +61,7 @@ import {
   WEEKLY_TARGETS,
   WeeklyProgress,
   WorkEvidence,
+  WorkReport,
 } from '../../types/ddl';
 
 interface ExecutiveOverviewProps {
@@ -71,6 +72,7 @@ interface ExecutiveOverviewProps {
   ownMemberRecord?: NetworkMember | null;
   ownProgressLogs?: WeeklyProgress[];
   closedMonths?: Map<string, MonthClosure>;
+  workReports?: WorkReport[];
   offerings?: OfferingRecord[];
   ownPayouts?: LeaderMonthlyPayout[];
   monthlyFundPools?: MonthlyFundPool[];
@@ -102,7 +104,8 @@ interface ExecutiveOverviewProps {
     monthKey: string,
     closed: boolean,
     appliedOverrides?: { memberId: string; leadershipLevel: LeadershipLevel }[]
-  ) => Promise<void>;
+  ) => Promise<{ deletedPhotosCount: number } | void>;
+  onPurgeClosedMonthEvidences?: (monthKey: string) => Promise<number>;
 }
 
 export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
@@ -113,6 +116,7 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
   ownMemberRecord,
   ownProgressLogs = [],
   closedMonths,
+  workReports = [],
   offerings = [],
   ownPayouts = [],
   monthlyFundPools = [],
@@ -139,6 +143,7 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
   onFinishTestOverride,
   onApplyLeaderLevel,
   onToggleMonthClosure,
+  onPurgeClosedMonthEvidences,
 }) => {
   const availableMonths = useMemo(() => {
     const set = new Set<string>(getRecentMonthKeys(4));
@@ -147,6 +152,9 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
     }
     for (const log of ownProgressLogs) {
       set.add(getMonthKeyFromWeekKey(log.weekKey));
+    }
+    for (const ev of evidences) {
+      if (ev.eventDate) set.add(ev.eventDate.slice(0, 7));
     }
     for (const off of offerings) {
       if (off.monthKey) set.add(off.monthKey);
@@ -157,9 +165,21 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
     for (const pool of monthlyFundPools) {
       if (pool.monthKey) set.add(pool.monthKey);
     }
+    if (closedMonths) {
+      closedMonths.forEach((_v, k) => set.add(k));
+    }
     set.add(getMonthKeyFromWeekKey(selectedWeek));
     return Array.from(set).sort((a, b) => b.localeCompare(a));
-  }, [progressLogs, ownProgressLogs, offerings, ownPayouts, monthlyFundPools, selectedWeek]);
+  }, [
+    progressLogs,
+    ownProgressLogs,
+    evidences,
+    offerings,
+    ownPayouts,
+    monthlyFundPools,
+    closedMonths,
+    selectedWeek,
+  ]);
 
   const [selectedMonth, setSelectedMonth] = useState<string>(() =>
     getMonthKeyFromWeekKey(selectedWeek)
@@ -168,6 +188,7 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
   const [applyingBulk, setApplyingBulk] = useState(false);
   const [confirmBulkClosure, setConfirmBulkClosure] = useState(false);
   const [togglingClosure, setTogglingClosure] = useState(false);
+  const [purgingPhotos, setPurgingPhotos] = useState(false);
   const [applyingLeader, setApplyingLeader] = useState(false);
   const [reverting, setReverting] = useState(false);
   const [overridingId, setOverridingId] = useState<string | null>(null);
@@ -217,10 +238,27 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
     [members]
   );
 
-  const frontlineCount = useMemo(
-    () => members.filter((m) => m.sponsorMemberId === 'ROOT').length,
-    [members]
-  );
+  const frontlineCount = useMemo(() => {
+    const idSet = new Set(members.map((m) => m.id));
+    const memberByLinkedUid = new Map<string, NetworkMember>();
+    for (const m of members) {
+      if (m.linkedUid) memberByLinkedUid.set(m.linkedUid, m);
+    }
+
+    return members.filter((m) => {
+      if (m.sponsorMemberId !== 'ROOT' && idSet.has(m.sponsorMemberId)) {
+        return false;
+      }
+      if (m.leaderUid !== leader.uid && memberByLinkedUid.has(m.leaderUid)) {
+        return false;
+      }
+      return (
+        m.sponsorMemberId === 'ROOT' ||
+        (Boolean(leader.linkedMemberId) && m.sponsorMemberId === leader.linkedMemberId) ||
+        !idSet.has(m.sponsorMemberId)
+      );
+    }).length;
+  }, [members, leader.uid, leader.linkedMemberId]);
 
   const weekStats = useMemo(() => {
     const targetList = activeMembers.length > 0 ? activeMembers : members;
@@ -372,6 +410,43 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
     [evidences, selectedMonth]
   );
 
+  const selectedMonthReport = useMemo(
+    () => workReports.find((r) => r.monthKey === selectedMonth) || null,
+    [workReports, selectedMonth]
+  );
+
+  const usingArchivedClosedEvidence = Boolean(
+    isSelectedMonthClosed &&
+      monthEvidences.length === 0 &&
+      selectedMonthReport &&
+      selectedMonthReport.evidenceSummary.totalCount > 0
+  );
+
+  const archivedMemberEvidencesMap = useMemo(() => {
+    const map = new Map<string, number>();
+    if (usingArchivedClosedEvidence && selectedMonthReport) {
+      for (const detail of selectedMonthReport.memberDetails) {
+        map.set(detail.memberId, detail.evidencias);
+      }
+    }
+    return map;
+  }, [usingArchivedClosedEvidence, selectedMonthReport]);
+
+  const evidenceKpiStatus = useMemo(() => {
+    let currentMonthCount = 0;
+    let staleClosedCount = 0;
+    for (const ev of evidences) {
+      const mk = ev.eventDate.slice(0, 7);
+      if (mk === currentMonthKey) currentMonthCount += 1;
+      if (closedMonths?.get(mk)) staleClosedCount += 1;
+    }
+    return {
+      currentMonthCount,
+      staleClosedCount,
+      hasClosedMonths: (closedMonths?.size ?? 0) > 0,
+    };
+  }, [evidences, currentMonthKey, closedMonths]);
+
   // Monthly qualification (80% Educational Pillars + 10% Photo Evidences + 10% Diezmo [>= 1/month])
   const monthlyQualificationRows = useMemo(() => {
     const monthLogsByMember = new Map<string, WeeklyProgress[]>();
@@ -419,7 +494,12 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
         if (ev.category === 'Devocional Virtual') devCaptures += 1;
         else if (ev.category === 'Reunión Social Semanal') socialPhotos += 1;
       }
-      const evidencias = seenEvIds.size;
+      const evidencias =
+        seenEvIds.size > 0
+          ? seenEvIds.size
+          : usingArchivedClosedEvidence
+            ? archivedMemberEvidencesMap.get(member.id) ?? 0
+            : 0;
 
       const pts = calculateMonthlyQualificationPoints({
         audios,
@@ -458,6 +538,7 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
         diezmos,
         devCaptures,
         socialPhotos,
+        evidenceArchived: usingArchivedClosedEvidence && seenEvIds.size === 0,
         totalPoints: pts.totalPoints,
         audioPts: pts.audioPts,
         devPts: pts.devPts,
@@ -473,9 +554,30 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
         nextTarget,
       };
     });
-  }, [members, progressLogs, monthEvidences, selectedMonth]);
+  }, [
+    members,
+    progressLogs,
+    monthEvidences,
+    selectedMonth,
+    usingArchivedClosedEvidence,
+    archivedMemberEvidencesMap,
+  ]);
 
   const monthEvidenceTotals = useMemo(() => {
+    if (usingArchivedClosedEvidence && selectedMonthReport) {
+      let devCaptures = 0;
+      let socialPhotos = 0;
+      for (const c of selectedMonthReport.evidenceSummary.byCategory) {
+        if (c.category === 'Devocional Virtual') devCaptures = c.count;
+        if (c.category === 'Reunión Social Semanal') socialPhotos = c.count;
+      }
+      return {
+        totalPhotos: selectedMonthReport.evidenceSummary.totalCount,
+        devCaptures,
+        socialPhotos,
+        isArchivedAndCleared: true,
+      };
+    }
     let devCaptures = 0;
     let socialPhotos = 0;
     for (const ev of monthEvidences) {
@@ -486,8 +588,9 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
       totalPhotos: monthEvidences.length,
       devCaptures,
       socialPhotos,
+      isArchivedAndCleared: false,
     };
-  }, [monthEvidences]);
+  }, [monthEvidences, usingArchivedClosedEvidence, selectedMonthReport]);
 
   const leaderQualification = useMemo(() => {
     const exempt = isExemptLeadershipLevel(leader.leadershipLevel);
@@ -724,15 +827,25 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
       if (updatesToApply.length > 0) {
         await onApplyMemberLevels(updatesToApply);
       }
+      let deletedPhotosCount = 0;
       if (onToggleMonthClosure && !isSelectedMonthClosed) {
-        await onToggleMonthClosure(selectedMonth, true, updatesToApply);
+        const res = await onToggleMonthClosure(selectedMonth, true, updatesToApply);
+        if (res && typeof res.deletedPhotosCount === 'number') {
+          deletedPhotosCount = res.deletedPhotosCount;
+        }
       }
+      const photoSummary =
+        deletedPhotosCount > 0
+          ? `, se eliminaron ${deletedPhotosCount} ${
+              deletedPhotosCount === 1 ? 'foto de evidencia' : 'fotos de evidencia'
+            } del mes y se actualizó Evidencias de Labor`
+          : ' (sin fotos de evidencia pendientes por depurar en ese mes)';
       setLastLevelBackup(backup);
       setConfirmBulkClosure(false);
       setAppliedNotice(
         pendingMemberUpdates.length > 0
-          ? `Cierre de ${formatMonthLabel(selectedMonth)} aplicado: se actualizaron ${pendingMemberUpdates.length} niveles, se cerró el registro mensual, se generó el Reporte de la Obra y se notificó a las líneas discipulares.`
-          : `Mes ${formatMonthLabel(selectedMonth)} cerrado oficialmente, Reporte de la Obra almacenado y notificaciones enviadas a las líneas discipulares.`
+          ? `Cierre de ${formatMonthLabel(selectedMonth)} aplicado: se actualizaron ${pendingMemberUpdates.length} niveles, se cerró el registro mensual, se generó el Reporte de la Obra, se notificó a las líneas discipulares${photoSummary}.`
+          : `Mes ${formatMonthLabel(selectedMonth)} cerrado oficialmente, Reporte de la Obra almacenado, notificaciones enviadas${photoSummary}.`
       );
     } finally {
       setApplyingBulk(false);
@@ -744,14 +857,39 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
     setTogglingClosure(true);
     setAppliedNotice(null);
     try {
-      await onToggleMonthClosure(selectedMonth, closed);
+      const res = await onToggleMonthClosure(selectedMonth, closed);
+      const deletedCount = res && typeof res.deletedPhotosCount === 'number' ? res.deletedPhotosCount : 0;
       setAppliedNotice(
         closed
-          ? `Mes ${formatMonthLabel(selectedMonth)} cerrado. Solo Pastor General y Pastor de Filial conservan permisos de edición y carga de evidencias.`
+          ? `Mes ${formatMonthLabel(selectedMonth)} cerrado${
+              deletedCount > 0
+                ? ` y ${deletedCount} ${
+                    deletedCount === 1 ? 'foto de evidencia eliminada' : 'fotos de evidencia eliminadas'
+                  } (estado de Evidencias de Labor actualizado)`
+                : ''
+            }. Solo Pastor General y Pastor de Filial conservan permisos de edición.`
           : `Mes ${formatMonthLabel(selectedMonth)} reabierto. Todos los líderes y discípulos pueden editar avances y evidencias nuevamente.`
       );
     } finally {
       setTogglingClosure(false);
+    }
+  };
+
+  const handlePurgeSelectedMonthEvidences = async () => {
+    if (!canPastoralOverride || !onPurgeClosedMonthEvidences || !isSelectedMonthClosed) return;
+    setPurgingPhotos(true);
+    setAppliedNotice(null);
+    try {
+      const deletedCount = await onPurgeClosedMonthEvidences(selectedMonth);
+      setAppliedNotice(
+        deletedCount > 0
+          ? `Se eliminaron ${deletedCount} ${
+              deletedCount === 1 ? 'foto de evidencia' : 'fotos de evidencia'
+            } de ${formatMonthLabel(selectedMonth)} (respaldadas en Reportes de la Obra) y se actualizó el estado de Evidencias de Labor.`
+          : `No había fotografías pendientes en ${formatMonthLabel(selectedMonth)}.`
+      );
+    } finally {
+      setPurgingPhotos(false);
     }
   };
 
@@ -1261,6 +1399,17 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
           <div className="text-3xl font-bold font-mono tabular-nums text-slate-900">
             {evidences.length}
           </div>
+          <div
+            className={`text-[11px] font-medium ${
+              evidenceKpiStatus.staleClosedCount > 0 ? 'text-amber-700' : 'text-slate-500'
+            }`}
+          >
+            {evidenceKpiStatus.staleClosedCount > 0
+              ? `${evidenceKpiStatus.staleClosedCount} de mes cerrado pendientes por borrar`
+              : evidenceKpiStatus.hasClosedMonths
+                ? `Mes actual: ${evidenceKpiStatus.currentMonthCount} · Meses cerrados depurados`
+                : `Mes actual: ${evidenceKpiStatus.currentMonthCount} activas en galería`}
+          </div>
           <button
             type="button"
             onClick={() => onNavigate('evidences')}
@@ -1361,8 +1510,13 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
               </div>
               <p className="text-amber-900">
                 {pendingMemberUpdates.length > 0
-                  ? `Se actualizará el nivel de liderazgo de ${pendingMemberUpdates.length} miembros y se bloqueará la edición para no pastorales.`
-                  : 'Se bloqueará la modificación de avances y carga de evidencias de este mes para todos excepto Pastor General y Pastor de Filial.'}
+                  ? `Se actualizará el nivel de liderazgo de ${pendingMemberUpdates.length} miembros, se generará el Reporte de la Obra, se bloqueará la edición para no pastorales`
+                  : 'Se generará el Reporte de la Obra, se bloqueará la modificación de avances para no pastorales'}
+                {monthEvidences.length > 0
+                  ? ` y se eliminarán las ${monthEvidences.length} fotografías de evidencia de ${formatMonthLabel(
+                      selectedMonth
+                    )}.`
+                  : ' y se limpiarán las evidencias fotográficas de ese mes.'}
               </p>
             </div>
             <div className="flex items-center gap-2 shrink-0">
@@ -1391,7 +1545,9 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
             className={`mx-6 mt-5 p-3.5 rounded-lg border text-xs flex flex-wrap items-center justify-between gap-3 ${
               lockedByClosure
                 ? 'border-amber-300 bg-amber-50 text-amber-950'
-                : 'border-blue-200 bg-blue-50/70 text-blue-950'
+                : monthEvidences.length > 0
+                  ? 'border-amber-300 bg-amber-50 text-amber-950'
+                  : 'border-blue-200 bg-blue-50/70 text-blue-950'
             }`}
           >
             <div className="flex items-center gap-2">
@@ -1401,19 +1557,36 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
                 {selectedMonthClosure.pastorName} (
                 {formatLeadershipLevelLabel(selectedMonthClosure.pastorLevel)}).{' '}
                 {lockedByClosure
-                  ? 'Solo el Pastor General o Pastor de Filial pueden modificar avances o agregar evidencias tras el cierre.'
-                  : 'Como autoridad pastoral conservas permiso para subir evidencias de cualquier líder, ajustar niveles o reabrir el mes.'}
+                  ? 'Solo el Pastor General o Pastor de Filial pueden modificar avances tras el cierre.'
+                  : monthEvidences.length > 0
+                    ? `Aún hay ${monthEvidences.length} fotografías de evidencia pendientes de eliminar de este mes cerrado.`
+                    : 'Las fotografías de evidencia de este mes fueron depuradas tras el cierre y respaldadas en Reportes de la Obra.'}
               </span>
             </div>
             {canPastoralOverride && (
-              <button
-                type="button"
-                onClick={() => onNavigate('reports')}
-                className="inline-flex items-center gap-1 px-3 py-1.5 bg-white border border-blue-300 text-[#0B1136] font-semibold rounded-md hover:bg-blue-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                Ver Reporte de la Obra
-                <ArrowUpRight className="w-3.5 h-3.5" />
-              </button>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {monthEvidences.length > 0 && onPurgeClosedMonthEvidences && (
+                  <button
+                    type="button"
+                    disabled={purgingPhotos}
+                    onClick={() => void handlePurgeSelectedMonthEvidences()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-red-600 text-white font-semibold rounded-md hover:bg-red-700 transition-colors whitespace-nowrap disabled:opacity-60 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    {purgingPhotos
+                      ? 'Eliminando...'
+                      : `Eliminar ${monthEvidences.length} fotos del mes`}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onNavigate('reports')}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 bg-white border border-blue-300 text-[#0B1136] font-semibold rounded-md hover:bg-blue-50 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  Ver Reporte de la Obra
+                  <ArrowUpRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
             )}
           </div>
         ) : (
@@ -1492,9 +1665,12 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
                     />
                   </div>
                   <div className="text-xs text-slate-500 font-mono tabular-nums">
-                    Evidencias del mes: {monthEvidenceTotals.totalPhotos} fotos totales (
-                    {monthEvidenceTotals.devCaptures} devocional · {monthEvidenceTotals.socialPhotos}{' '}
-                    social)
+                    Evidencias del mes: {monthEvidenceTotals.totalPhotos} fotos{' '}
+                    {monthEvidenceTotals.isArchivedAndCleared
+                      ? 'respaldadas al cierre (depuradas)'
+                      : 'totales'}{' '}
+                    ({monthEvidenceTotals.devCaptures} devocional ·{' '}
+                    {monthEvidenceTotals.socialPhotos} social)
                   </div>
                 </div>
               </>
@@ -1598,9 +1774,12 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
                     />
                   </div>
                   <div className="text-xs text-slate-500 font-mono tabular-nums">
-                    Evidencias del mes: {monthEvidenceTotals.totalPhotos} fotos totales (
-                    {monthEvidenceTotals.devCaptures} devocional · {monthEvidenceTotals.socialPhotos}{' '}
-                    social)
+                    Evidencias del mes: {monthEvidenceTotals.totalPhotos} fotos{' '}
+                    {monthEvidenceTotals.isArchivedAndCleared
+                      ? 'respaldadas al cierre (depuradas)'
+                      : 'totales'}{' '}
+                    ({monthEvidenceTotals.devCaptures} devocional ·{' '}
+                    {monthEvidenceTotals.socialPhotos} social)
                   </div>
                   {leaderQualification.nextTarget.nextLevel && (
                     <div className="text-xs text-slate-500 font-mono tabular-nums">
@@ -1781,8 +1960,11 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
                           {MONTHLY_TARGETS.REUNIONES_SOCIALES}
                         </div>
                         <div className="text-[11px] font-mono tabular-nums text-slate-600 mt-0.5">
-                          Fotos: {row.evidencias}/{MONTHLY_TARGETS.EVIDENCIAS} ({row.devCaptures}{' '}
-                          devocional · {row.socialPhotos} social) · Diezmo:{' '}
+                          Fotos: {row.evidencias}/{MONTHLY_TARGETS.EVIDENCIAS}{' '}
+                          {row.evidenceArchived
+                            ? '(respaldadas al cierre)'
+                            : `(${row.devCaptures} devocional · ${row.socialPhotos} social)`}{' '}
+                          · Diezmo:{' '}
                           <span className={row.diezmos >= 1 ? 'text-emerald-700 font-semibold' : ''}>
                             {row.diezmos >= 1 ? 'Sí (10%)' : 'Pendiente (0%)'}
                           </span>

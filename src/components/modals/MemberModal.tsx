@@ -78,27 +78,22 @@ export const MemberModal: React.FC<MemberModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const ownedMembers = useMemo(
-    () => allMembers.filter((m) => m.leaderUid === currentLeaderUid),
-    [allMembers, currentLeaderUid]
-  );
-
   const existingLines = useMemo(() => {
     const set = new Set<string>();
-    for (const m of ownedMembers) {
+    for (const m of allMembers) {
       if (m.lineName) set.add(m.lineName);
     }
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'es'));
-  }, [ownedMembers]);
+  }, [allMembers]);
 
   const disallowedSponsorIds = useMemo(() => {
     if (!editingMember) return new Set<string>();
-    return collectDescendantIds(editingMember.id, ownedMembers);
-  }, [editingMember, ownedMembers]);
+    return collectDescendantIds(editingMember.id, allMembers);
+  }, [editingMember, allMembers]);
 
   const validSponsors = useMemo(
-    () => ownedMembers.filter((m) => !disallowedSponsorIds.has(m.id)),
-    [ownedMembers, disallowedSponsorIds]
+    () => allMembers.filter((m) => !disallowedSponsorIds.has(m.id)),
+    [allMembers, disallowedSponsorIds]
   );
 
   useEffect(() => {
@@ -117,7 +112,7 @@ export const MemberModal: React.FC<MemberModalProps> = ({
       setModalInviteCode(editingMember.inviteCode || '');
     } else {
       const initialSponsor = defaultSponsorId || 'ROOT';
-      const sponsorObj = ownedMembers.find((m) => m.id === initialSponsor);
+      const sponsorObj = allMembers.find((m) => m.id === initialSponsor);
       setFullName('');
       setLeadershipLevel('Oyente');
       setSponsorMemberId(sponsorObj ? initialSponsor : 'ROOT');
@@ -129,12 +124,12 @@ export const MemberModal: React.FC<MemberModalProps> = ({
       setGenerateInviteOnCreate(true);
       setModalInviteCode('');
     }
-  }, [isOpen, editingMember, defaultSponsorId, ownedMembers, existingLines.length]);
+  }, [isOpen, editingMember, defaultSponsorId, allMembers, existingLines.length]);
 
   const handleSponsorChange = (newSponsorId: string) => {
     setSponsorMemberId(newSponsorId);
     if (newSponsorId !== 'ROOT') {
-      const sponsorObj = ownedMembers.find((m) => m.id === newSponsorId);
+      const sponsorObj = allMembers.find((m) => m.id === newSponsorId);
       if (sponsorObj && !editingMember) {
         setLineName(sponsorObj.lineName);
       }

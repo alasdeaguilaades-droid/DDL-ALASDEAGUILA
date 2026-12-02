@@ -333,6 +333,16 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
     : null;
   const selectedLog = selectedMember ? progressMap.get(selectedMember.id) : undefined;
 
+  const canDiscipleUnderMember = (member: NetworkMember): boolean =>
+    member.leaderUid === leader.uid ||
+    (Boolean(leader.linkedMemberId) && member.sponsorMemberId === leader.linkedMemberId) ||
+    (member.uplineUids ?? []).includes(leader.uid);
+
+  const canEditMemberProgress = (member: NetworkMember): boolean =>
+    member.leaderUid === leader.uid ||
+    canPastoralOverride ||
+    (Boolean(leader.linkedMemberId) && member.sponsorMemberId === leader.linkedMemberId);
+
   const toggleCollapse = (id: string) => {
     setCollapsedIds((prev) => {
       const next = new Set(prev);
@@ -474,7 +484,7 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
               </button>
             )}
 
-            {node.member.leaderUid === leader.uid && (
+            {canDiscipleUnderMember(node.member) && (
               <button
                 type="button"
                 onClick={(e) => {
@@ -540,7 +550,7 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
           </div>
 
           <div className="mt-2.5 flex items-center justify-between gap-1.5">
-            {node.member.leaderUid === leader.uid && (
+            {canDiscipleUnderMember(node.member) && (
               <button
                 type="button"
                 onClick={(e) => {
@@ -1157,7 +1167,7 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
                     {activeClosure.pastorName}. Solo el Pastor General o Pastor de Filial pueden
                     modificar registros.
                   </p>
-                ) : selectedMember.leaderUid !== leader.uid && !canPastoralOverride ? (
+                ) : !canEditMemberProgress(selectedMember) ? (
                   <p className="text-[11px] text-slate-500">
                     Avance semanal registrado por su discipulador directo (solo lectura).
                   </p>
@@ -1174,8 +1184,7 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
                   <div className="grid grid-cols-8 gap-1">
                     {[0, 1, 2, 3, 4, 5, 6, 7].map((val) => {
                       const canEdit =
-                        !lockedByClosure &&
-                        (selectedMember.leaderUid === leader.uid || canPastoralOverride);
+                        !lockedByClosure && canEditMemberProgress(selectedMember);
                       return (
                         <button
                           key={val}
@@ -1206,8 +1215,7 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
                   <div className="grid grid-cols-4 gap-1.5">
                     {[0, 1, 2, 3].map((val) => {
                       const canEdit =
-                        !lockedByClosure &&
-                        (selectedMember.leaderUid === leader.uid || canPastoralOverride);
+                        !lockedByClosure && canEditMemberProgress(selectedMember);
                       return (
                         <button
                           key={val}
@@ -1241,7 +1249,7 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
                       disabled={
                         savingProgress ||
                         lockedByClosure ||
-                        (selectedMember.leaderUid !== leader.uid && !canPastoralOverride)
+                        !canEditMemberProgress(selectedMember)
                       }
                       checked={Boolean(selectedLog?.resumenLecturaDone)}
                       onChange={(e) =>
@@ -1263,7 +1271,7 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
                       disabled={
                         savingProgress ||
                         lockedByClosure ||
-                        (selectedMember.leaderUid !== leader.uid && !canPastoralOverride)
+                        !canEditMemberProgress(selectedMember)
                       }
                       checked={Boolean(selectedLog?.reunionSocialDone)}
                       onChange={(e) =>
@@ -1285,7 +1293,7 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
                       disabled={
                         savingProgress ||
                         lockedByClosure ||
-                        (selectedMember.leaderUid !== leader.uid && !canPastoralOverride)
+                        !canEditMemberProgress(selectedMember)
                       }
                       checked={Boolean(selectedLog?.diezmoDone)}
                       onChange={(e) =>
@@ -1448,7 +1456,7 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
                       {selectedLog?.diezmoDone ? '1/1' : '0/1'}
                     </div>
                   </div>
-                  {selectedMember.leaderUid === leader.uid && (
+                  {canDiscipleUnderMember(selectedMember) && (
                     <button
                       type="button"
                       onClick={() => onAddUnderSponsor(selectedMember.id)}

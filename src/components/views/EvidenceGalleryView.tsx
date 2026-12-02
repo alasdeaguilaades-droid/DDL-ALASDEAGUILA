@@ -1,11 +1,13 @@
 import React, { useMemo, useState } from 'react';
-import { Camera, Lock, Maximize2, Plus, Search, Trash2, X } from 'lucide-react';
+import { Camera, Check, Lock, Maximize2, Plus, Search, Trash2, X } from 'lucide-react';
 import {
   EVIDENCE_CATEGORIES,
   formatMonthLabel,
+  getCurrentMonthKey,
   MonthClosure,
   NetworkMember,
   WorkEvidence,
+  WorkReport,
 } from '../../types/ddl';
 
 interface EvidenceGalleryViewProps {
@@ -14,8 +16,10 @@ interface EvidenceGalleryViewProps {
   currentLeaderUid: string;
   isPastoralRole?: boolean;
   closedMonths?: Map<string, MonthClosure>;
+  workReports?: WorkReport[];
   onOpenNewEvidence: () => void;
   onDeleteEvidence: (evidenceId: string) => Promise<void>;
+  onPurgeClosedMonthEvidences?: (monthKey: string) => Promise<number>;
 }
 
 export const EvidenceGalleryView: React.FC<EvidenceGalleryViewProps> = ({
@@ -24,19 +28,69 @@ export const EvidenceGalleryView: React.FC<EvidenceGalleryViewProps> = ({
   currentLeaderUid,
   isPastoralRole = false,
   closedMonths,
+  workReports = [],
   onOpenNewEvidence,
   onDeleteEvidence,
+  onPurgeClosedMonthEvidences,
 }) => {
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('ALL');
   const [selectedItem, setSelectedItem] = useState<WorkEvidence | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [purgingMonthKey, setPurgingMonthKey] = useState<string | null>(null);
+  const [purgeNotice, setPurgeNotice] = useState<string | null>(null);
 
   const closedList = useMemo(
-    () => (closedMonths ? Array.from(closedMonths.values()) : []),
+    () =>
+      closedMonths
+        ? Array.from(closedMonths.values()).sort((a, b) => b.monthKey.localeCompare(a.monthKey))
+        : [],
     [closedMonths]
   );
+
+  const currentMonthKey = getCurrentMonthKey();
+
+  const galleryStatus = useMemo(() => {
+    const countsByMonth = new Map<string, number>();
+    let openMonthCount = 0;
+    let currentMonthCount = 0;
+
+    for (const ev of evidences) {
+      const mk = ev.eventDate.slice(0, 7);
+      countsByMonth.set(mk, (countsByMonth.get(mk) || 0) + 1);
+      if (mk === currentMonthKey) currentMonthCount += 1;
+      if (!closedMonths?.get(mk)) openMonthCount += 1;
+    }
+
+    const reportByMonth = new Map<string, WorkReport>();
+    for (const r of workReports) {
+      reportByMonth.set(r.monthKey, r);
+    }
+
+    const closedWithLeftoverPhotos: { closure: MonthClosure; count: number }[] = [];
+    const purgedClosedMonths: { closure: MonthClosure; archivedCount: number }[] = [];
+
+    for (const closure of closedList) {
+      const remaining = countsByMonth.get(closure.monthKey) || 0;
+      if (remaining > 0) {
+        closedWithLeftoverPhotos.push({ closure, count: remaining });
+      } else {
+        const rep = reportByMonth.get(closure.monthKey);
+        purgedClosedMonths.push({
+          closure,
+          archivedCount: rep?.evidenceSummary.totalCount ?? 0,
+        });
+      }
+    }
+
+    return {
+      currentMonthCount,
+      openMonthCount,
+      closedWithLeftoverPhotos,
+      purgedClosedMonths,
+    };
+  }, [evidences, closedMonths, closedList, workReports, currentMonthKey]);
 
   const memberMap = useMemo(() => {
     const m = new Map<string, NetworkMember>();
@@ -67,6 +121,24 @@ export const EvidenceGalleryView: React.FC<EvidenceGalleryViewProps> = ({
       if (selectedItem?.id === id) setSelectedItem(null);
     } finally {
       setDeleting(false);
+    }
+  };
+
+  const handlePurgeMonth = async (monthKey: string) => {
+    if (!onPurgeClosedMonthEvidences) return;
+    setPurgingMonthKey(monthKey);
+    setPurgeNotice(null);
+    try {
+      const deletedCount = await onPurgeClosedMonthEvidences(monthKey);
+      setPurgeNotice(
+        `Se eliminaron ${deletedCount} ${
+          deletedCount === 1 ? 'fotografía de evidencia' : 'fotografías de evidencia'
+        } de ${formatMonthLabel(
+          monthKey
+        )} (respaldadas en Reportes de la Obra) y se actualizó Evidencias Fotográficas de Labor.`
+      );
+    } finally {
+      setPurgingMonthKey(null);
     }
   };
 
@@ -111,6 +183,74 @@ export const EvidenceGalleryView: React.FC<EvidenceGalleryViewProps> = ({
         </button>
       </section>
 
+      {/* Estado de Evidencias Fotográficas de Labor */}
+      <section className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs text-slate-700">
+            <Camera className="w-4 h-4 text-[#0B1136] shrink-0" />
+            <span>
+              <strong>Estado de Evidencias Fotográficas de Labor:</strong>{' '}
+              <span className="font-mono font-semibold text-slate-900">{evidences.length}</span>{' '}
+              {evidences.length === 1 ? 'fotografía activa' : 'fotografías activas'} (
+              <span className="font-mono">{galleryStatus.currentMonthCount}</span> en{' '}
+              {formatMonthLabel(currentMonthKey)} ·{' '}
+              <span className="font-mono">{galleryStatus.openMonthCount}</span> en meses abiertos)
+            </span>
+          </div>
+          {galleryStatus.purgedClosedMonths.length > 0 && (
+            <span className="text-xs font-medium text-emerald-700">
+              Meses cerrados depurados:{' '}
+              {galleryStatus.purgedClosedMonths
+                .map((item) =>
+                  item.archivedCount > 0
+                    ? `${formatMonthLabel(item.closure.monthKey)} (${item.archivedCount} resp.)`
+                    : formatMonthLabel(item.closure.monthKey)
+                )
+                .join(', ')}
+            </span>
+          )}
+        </div>
+
+        {galleryStatus.closedWithLeftoverPhotos.length > 0 && (
+          <div className="p-3.5 rounded-lg border border-amber-300 bg-amber-50 text-xs text-amber-950 space-y-2">
+            <div className="font-semibold">
+              Hay fotografías de meses cerrados pendientes de eliminar:
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {galleryStatus.closedWithLeftoverPhotos.map(({ closure, count }) => (
+                <div
+                  key={closure.monthKey}
+                  className="inline-flex items-center gap-2 px-3 py-1.5 bg-white border border-amber-300 rounded-md"
+                >
+                  <span>
+                    <strong>{formatMonthLabel(closure.monthKey)}:</strong> {count}{' '}
+                    {count === 1 ? 'foto' : 'fotos'}
+                  </span>
+                  {isPastoralRole && onPurgeClosedMonthEvidences && (
+                    <button
+                      type="button"
+                      disabled={purgingMonthKey === closure.monthKey}
+                      onClick={() => void handlePurgeMonth(closure.monthKey)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 bg-red-600 text-white font-semibold rounded hover:bg-red-700 disabled:opacity-60 cursor-pointer"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      {purgingMonthKey === closure.monthKey ? 'Eliminando...' : 'Borrar fotos'}
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {purgeNotice && (
+          <div className="p-3 rounded-lg border border-emerald-200 bg-emerald-50 text-xs font-medium text-emerald-800 flex items-center gap-2">
+            <Check className="w-4 h-4 shrink-0" />
+            <span>{purgeNotice}</span>
+          </div>
+        )}
+      </section>
+
       {closedList.length > 0 && !isPastoralRole && (
         <div className="p-3.5 rounded-xl border border-amber-200 bg-amber-50 text-xs text-amber-950 flex items-center gap-2.5">
           <Lock className="w-4 h-4 text-amber-700 shrink-0" />
@@ -127,12 +267,15 @@ export const EvidenceGalleryView: React.FC<EvidenceGalleryViewProps> = ({
           <Camera className="w-8 h-8 text-slate-400 mx-auto" />
           <h3 className="text-base font-semibold text-slate-900">
             {evidences.length === 0
-              ? 'Aún no hay fotografías de evidencia cargadas'
+              ? galleryStatus.purgedClosedMonths.length > 0
+                ? 'Galería limpia: sin fotografías activas pendientes'
+                : 'Aún no hay fotografías de evidencia cargadas'
               : 'No se encontraron evidencias con este filtro'}
           </h3>
           <p className="text-sm text-slate-500 max-w-md mx-auto">
-            Documenta reuniones sociales semanales, devocionales virtuales, resúmenes de lectura y
-            visitas de seguimiento con respaldo fotográfico.
+            {evidences.length === 0 && galleryStatus.purgedClosedMonths.length > 0
+              ? 'Las fotografías de los meses cerrados fueron eliminadas al aplicar el cierre y su historial quedó respaldado en Reportes de la Obra. Sube nuevas evidencias para el mes en curso.'
+              : 'Documenta reuniones sociales semanales, devocionales virtuales, resúmenes de lectura y visitas de seguimiento con respaldo fotográfico.'}
           </p>
           {evidences.length === 0 && (
             <button
@@ -141,7 +284,7 @@ export const EvidenceGalleryView: React.FC<EvidenceGalleryViewProps> = ({
               className="inline-flex items-center gap-2 px-4 py-2 bg-[#0B1136] text-white text-xs font-semibold rounded-lg hover:bg-blue-950 cursor-pointer"
             >
               <Plus className="w-4 h-4" />
-              Subir Primera Evidencia
+              Subir Evidencia del Mes
             </button>
           )}
         </section>
@@ -153,6 +296,7 @@ export const EvidenceGalleryView: React.FC<EvidenceGalleryViewProps> = ({
                 ? 'Actividad de Red'
                 : memberMap.get(ev.memberId)?.fullName || 'Miembro de Red';
             const isConfirming = confirmDeleteId === ev.id;
+            const canDeleteThisEvidence = ev.leaderUid === currentLeaderUid || isPastoralRole;
 
             return (
               <article
@@ -205,7 +349,7 @@ export const EvidenceGalleryView: React.FC<EvidenceGalleryViewProps> = ({
                       Ver detalle
                     </button>
 
-                    {ev.leaderUid !== currentLeaderUid ? (
+                    {!canDeleteThisEvidence ? (
                       <span className="text-[11px] text-slate-400">De otro líder</span>
                     ) : closedMonths?.get(ev.eventDate.slice(0, 7)) && !isPastoralRole ? (
                       <span className="inline-flex items-center gap-1 text-[11px] text-amber-700">

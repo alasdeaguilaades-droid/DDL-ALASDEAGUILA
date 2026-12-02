@@ -439,7 +439,26 @@ export const MembersDirectoryView: React.FC<MembersDirectoryViewProps> = ({
 
                       <td className="py-3 px-5 text-right">
                         {!isOwned ? (
-                          <span className="text-xs text-slate-400">Gestionado en sub-red</span>
+                          <div className="inline-flex items-center gap-2">
+                            <span className="text-xs text-slate-400">
+                              {Boolean(leader.linkedMemberId) &&
+                              m.sponsorMemberId === leader.linkedMemberId
+                                ? 'Discípulo directo'
+                                : 'Sub-red'}
+                            </span>
+                            {(Boolean(leader.linkedMemberId) &&
+                              m.sponsorMemberId === leader.linkedMemberId) ||
+                            (m.uplineUids ?? []).includes(leader.uid) ? (
+                              <button
+                                type="button"
+                                onClick={() => onAddNewMember(m.id)}
+                                title="Discipular nuevo miembro bajo este integrante"
+                                className="p-1.5 text-slate-600 hover:text-blue-700 hover:bg-slate-100 rounded transition-colors cursor-pointer"
+                              >
+                                <UserPlus className="w-4 h-4" />
+                              </button>
+                            ) : null}
+                          </div>
                         ) : isConfirming ? (
                           <div className="inline-flex items-center gap-2">
                             <button
