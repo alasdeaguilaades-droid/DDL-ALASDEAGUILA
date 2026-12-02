@@ -18,6 +18,8 @@ import {
   Search,
   UserPlus,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import {
   calculateProgressPct,
@@ -68,6 +70,112 @@ interface SponsorshipTreeViewProps {
 }
 
 type MapViewMode = 'tree' | 'outline';
+type TreeZoomMode = 'fit' | 'manual';
+
+interface FitTreeViewportProps {
+  zoomMode: TreeZoomMode;
+  manualZoom: number;
+  fitHeightToo?: boolean;
+  onFitScaleChange?: (scale: number) => void;
+  children: React.ReactNode;
+}
+
+const FitTreeViewport: React.FC<FitTreeViewportProps> = ({
+  zoomMode,
+  manualZoom,
+  fitHeightToo = false,
+  onFitScaleChange,
+  children,
+}) => {
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
+  const [naturalSize, setNaturalSize] = useState({ width: 0, height: 0 });
+
+  useEffect(() => {
+    const viewportEl = viewportRef.current;
+    const contentEl = contentRef.current;
+    if (!viewportEl || !contentEl) return;
+
+    const measure = () => {
+      const vw = viewportEl.clientWidth;
+      const vh = viewportEl.clientHeight;
+      setViewportSize((prev) =>
+        prev.width === vw && prev.height === vh ? prev : { width: vw, height: vh }
+      );
+
+      const cw = contentEl.offsetWidth;
+      const ch = contentEl.offsetHeight;
+      setNaturalSize((prev) =>
+        prev.width === cw && prev.height === ch ? prev : { width: cw, height: ch }
+      );
+    };
+
+    measure();
+
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', measure);
+      return () => window.removeEventListener('resize', measure);
+    }
+
+    const observer = new ResizeObserver(measure);
+    observer.observe(viewportEl);
+    observer.observe(contentEl);
+    return () => observer.disconnect();
+  }, []);
+
+  const fitScale = useMemo(() => {
+    if (viewportSize.width <= 0 || naturalSize.width <= 0) return 1;
+    const widthRatio = Math.max(0.1, viewportSize.width - 8) / naturalSize.width;
+    let ratio = widthRatio;
+    if (fitHeightToo && viewportSize.height > 0 && naturalSize.height > 0) {
+      const heightRatio = Math.max(0.1, viewportSize.height - 8) / naturalSize.height;
+      ratio = Math.min(widthRatio, heightRatio);
+    }
+    return Math.max(0.22, Math.min(1, Number(ratio.toFixed(3))));
+  }, [viewportSize, naturalSize, fitHeightToo]);
+
+  useEffect(() => {
+    onFitScaleChange?.(fitScale);
+  }, [fitScale, onFitScaleChange]);
+
+  const appliedScale = zoomMode === 'fit' ? fitScale : manualZoom;
+  const scaledWidth =
+    naturalSize.width > 0 ? Math.ceil(naturalSize.width * appliedScale) : undefined;
+  const scaledHeight =
+    naturalSize.height > 0 ? Math.ceil(naturalSize.height * appliedScale) : undefined;
+
+  return (
+    <div
+      ref={viewportRef}
+      className={`w-full ${fitHeightToo ? 'h-full overflow-auto' : 'overflow-x-auto overflow-y-hidden'}`}
+    >
+      <div
+        className="mx-auto relative"
+        style={
+          scaledWidth && scaledHeight
+            ? { width: `${scaledWidth}px`, height: `${scaledHeight}px` }
+            : undefined
+        }
+      >
+        <div
+          ref={contentRef}
+          className="w-max"
+          style={
+            appliedScale !== 1
+              ? {
+                  transform: `scale(${appliedScale})`,
+                  transformOrigin: 'top left',
+                }
+              : undefined
+          }
+        >
+          {children}
+        </div>
+      </div>
+    </div>
+  );
+};
 
 export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
   leader,
@@ -97,8 +205,19 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
   const [overridingLevel, setOverridingLevel] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [isTreeFullscreen, setIsTreeFullscreen] = useState(false);
+  const [treeZoomMode, setTreeZoomMode] = useState<TreeZoomMode>('fit');
   const [treeZoom, setTreeZoom] = useState<number>(1);
+  const [computedFitScale, setComputedFitScale] = useState<number>(1);
   const enteredNativeFullscreenRef = useRef(false);
+
+  const effectiveTreeZoom = treeZoomMode === 'fit' ? computedFitScale : treeZoom;
+
+  const handleStepTreeZoom = (delta: number) => {
+    const base = treeZoomMode === 'fit' ? computedFitScale : treeZoom;
+    const next = Math.max(0.25, Math.min(1.3, Number((base + delta).toFixed(2))));
+    setTreeZoomMode('manual');
+    setTreeZoom(next);
+  };
 
   const canPastoralOverride = isExemptLeadershipLevel(leader.leadershipLevel);
 
@@ -524,23 +643,23 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
         {/* Node Card */}
         <div
           onClick={() => setSelectedMemberId(node.member.id)}
-          className={`w-56 shrink-0 rounded-lg border p-3.5 text-left transition-colors cursor-pointer ${
+          className={`w-48 shrink-0 rounded-lg border p-3 text-left transition-colors cursor-pointer ${
             isSelected
               ? 'border-[#0B1136] bg-blue-50/80 ring-1 ring-[#0B1136]'
               : 'border-slate-200 bg-white hover:border-slate-300'
           }`}
         >
-          <div className="text-sm font-semibold text-slate-900 truncate">
+          <div className="text-xs sm:text-sm font-semibold text-slate-900 truncate">
             {node.member.fullName}
           </div>
-          <div className="text-xs text-slate-500 truncate mt-0.5">
+          <div className="text-[11px] text-slate-500 truncate mt-0.5">
             <span className="font-medium text-slate-700">
               {formatLeadershipLevelLabel(standing.level)}
             </span>
             {standing.isTestActive ? ' (Prueba)' : ''} · {node.member.lineName}
             {node.member.linkedUid ? ' · Vinculado' : ''}
           </div>
-          <div className="mt-2 pt-2 border-t border-slate-100 flex items-center justify-between text-xs">
+          <div className="mt-2 pt-1.5 border-t border-slate-100 flex items-center justify-between text-[11px]">
             <span className="font-mono tabular-nums text-slate-500">
               Gen {node.depth} · Red {node.totalDownline}
             </span>
@@ -549,7 +668,7 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
             </span>
           </div>
 
-          <div className="mt-2.5 flex items-center justify-between gap-1.5">
+          <div className="mt-2 flex items-center justify-between gap-1.5">
             {canDiscipleUnderMember(node.member) && (
               <button
                 type="button"
@@ -557,9 +676,9 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
                   e.stopPropagation();
                   onAddUnderSponsor(node.member.id);
                 }}
-                className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 bg-slate-50 border border-slate-200 rounded hover:bg-slate-100 transition-colors cursor-pointer"
+                className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 bg-slate-50 border border-slate-200 rounded hover:bg-slate-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <UserPlus className="w-3 h-3" />
+                <UserPlus className="w-3 h-3 shrink-0" />
                 Discipular
               </button>
             )}
@@ -571,7 +690,7 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
                   e.stopPropagation();
                   toggleCollapse(node.member.id);
                 }}
-                className={`inline-flex items-center justify-center gap-1 px-2 py-1 text-[11px] font-medium rounded border transition-colors cursor-pointer ${
+                className={`inline-flex items-center justify-center gap-1 px-2 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   isCollapsed
                     ? 'bg-[#0B1136] text-white border-[#0B1136]'
                     : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
@@ -579,12 +698,12 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
               >
                 {isCollapsed ? (
                   <>
-                    <ChevronRight className="w-3 h-3" />
+                    <ChevronRight className="w-3 h-3 shrink-0" />
                     Extender ({node.totalDownline})
                   </>
                 ) : (
                   <>
-                    <ChevronDown className="w-3 h-3" />
+                    <ChevronDown className="w-3 h-3 shrink-0" />
                     Esconder
                   </>
                 )}
@@ -603,7 +722,7 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
                 const isLast = idx === visibleChildren.length - 1;
                 const isOnly = visibleChildren.length === 1;
                 return (
-                  <div key={child.member.id} className="flex flex-col items-center relative px-2.5">
+                  <div key={child.member.id} className="flex flex-col items-center relative px-1.5">
                     {!isOnly && (
                       <div
                         className={`absolute top-0 h-px bg-slate-300 ${
@@ -708,21 +827,56 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
     );
   };
 
-  const renderTreeDiagramCanvas = (scale: number = 1) => (
-    <div
-      className="min-w-max flex flex-col items-center py-2 mx-auto"
-      style={
-        scale !== 1
-          ? {
-              transform: `scale(${scale})`,
-              transformOrigin: 'top center',
-            }
-          : undefined
-      }
-    >
+  const renderZoomControls = () => (
+    <div className="inline-flex items-center gap-1 bg-slate-100 p-1 rounded-lg shrink-0">
+      <button
+        type="button"
+        onClick={() => setTreeZoomMode('fit')}
+        className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+          treeZoomMode === 'fit'
+            ? 'bg-white text-slate-900 shadow-sm'
+            : 'text-slate-600 hover:text-slate-900'
+        }`}
+      >
+        Encajar
+      </button>
+      <button
+        type="button"
+        onClick={() => handleStepTreeZoom(-0.15)}
+        aria-label="Alejar árbol"
+        title="Alejar"
+        className="p-1 text-slate-600 hover:text-slate-900 hover:bg-white rounded-md transition-colors cursor-pointer"
+      >
+        <ZoomOut className="w-3.5 h-3.5" />
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          setTreeZoomMode('manual');
+          setTreeZoom(1);
+        }}
+        title="Restablecer al 100%"
+        className="px-1.5 py-1 text-xs font-mono tabular-nums text-slate-700 hover:text-slate-900 whitespace-nowrap cursor-pointer"
+      >
+        {Math.round(effectiveTreeZoom * 100)}%
+      </button>
+      <button
+        type="button"
+        onClick={() => handleStepTreeZoom(0.15)}
+        aria-label="Acercar árbol"
+        title="Acercar"
+        className="p-1 text-slate-600 hover:text-slate-900 hover:bg-white rounded-md transition-colors cursor-pointer"
+      >
+        <ZoomIn className="w-3.5 h-3.5" />
+      </button>
+    </div>
+  );
+
+  const renderTreeDiagramCanvas = () => (
+    <div className="min-w-max flex flex-col items-center py-2 mx-auto">
       {/* Leader Root Node */}
-      <div className="w-72 rounded-xl bg-[#0B1136] text-white p-4 text-center space-y-2">
-        <div className="text-[11px] font-mono text-blue-200">
+      <div className="w-64 rounded-xl bg-[#0B1136] text-white p-4 text-center space-y-1.5">
+        <div className="text-[11px] font-mono text-blue-200 truncate">
           CABECERA DE RED · {leader.branch}
         </div>
         <div className="text-base font-bold truncate">{leader.displayName}</div>
@@ -733,9 +887,9 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
         <button
           type="button"
           onClick={() => onAddUnderSponsor('ROOT')}
-          className="mt-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-white text-[#0B1136] rounded-md hover:bg-blue-50 transition-colors cursor-pointer"
+          className="mt-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-white text-[#0B1136] rounded-md hover:bg-blue-50 transition-colors whitespace-nowrap cursor-pointer"
         >
-          <UserPlus className="w-3.5 h-3.5" />
+          <UserPlus className="w-3.5 h-3.5 shrink-0" />
           Discipular Frontal
         </button>
       </div>
@@ -770,7 +924,7 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
               return (
                 <div
                   key={rootNode.member.id}
-                  className="flex flex-col items-center relative px-3"
+                  className="flex flex-col items-center relative px-2"
                 >
                   {!isOnly && (
                     <div
@@ -888,7 +1042,11 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
 
       {/* Main Map + Member Inspector */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-        <section className="xl:col-span-8 space-y-3 min-w-0">
+        <section
+          className={`space-y-3 min-w-0 ${
+            viewMode === 'tree' && !selectedMember ? 'xl:col-span-12' : 'xl:col-span-8'
+          }`}
+        >
           {viewMode === 'outline' ? (
             <>
               {/* Leader Root Card in Outline Mode */}
@@ -951,25 +1109,40 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
             </>
           ) : (
             /* Visual Tree Diagram Mode (Vista Árbol) */
-            <div className="bg-white border border-slate-200 rounded-xl p-6 overflow-x-auto">
-              {renderTreeDiagramCanvas(1)}
+            <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                <p className="text-xs text-slate-500">
+                  {selectedMember
+                    ? `Seleccionado: ${selectedMember.fullName}`
+                    : 'Haz clic en cualquier integrante del árbol para abrir su ficha y registrar su avance semanal.'}
+                </p>
+                {renderZoomControls()}
+              </div>
+              <FitTreeViewport
+                zoomMode={treeZoomMode}
+                manualZoom={treeZoom}
+                onFitScaleChange={setComputedFitScale}
+              >
+                {renderTreeDiagramCanvas()}
+              </FitTreeViewport>
             </div>
           )}
         </section>
 
         {/* Member Inspector & Quick Weekly Scorecard */}
-        <aside className="xl:col-span-4 bg-white border border-slate-200 rounded-xl p-5 sticky top-22">
-          {!selectedMember ? (
-            <div className="py-10 text-center space-y-2">
-              <div className="text-sm font-semibold text-slate-800">
-                Selecciona un miembro del mapa
+        {(viewMode === 'outline' || selectedMember) && (
+          <aside className="xl:col-span-4 bg-white border border-slate-200 rounded-xl p-5 sticky top-22">
+            {!selectedMember ? (
+              <div className="py-10 text-center space-y-2">
+                <div className="text-sm font-semibold text-slate-800">
+                  Selecciona un miembro del mapa
+                </div>
+                <p className="text-xs text-slate-500 max-w-xs mx-auto leading-relaxed">
+                  Haz clic en cualquier integrante de tus líneas discipulares para revisar su ficha y
+                  actualizar su avance semanal del modelo educativo.
+                </p>
               </div>
-              <p className="text-xs text-slate-500 max-w-xs mx-auto leading-relaxed">
-                Haz clic en cualquier integrante de tus líneas discipulares para revisar su ficha y
-                actualizar su avance semanal del modelo educativo.
-              </p>
-            </div>
-          ) : (
+            ) : (
             <div className="space-y-5">
               <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-4">
                 <div className="min-w-0">
@@ -1311,9 +1484,10 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
                   </div>
                 )}
               </div>
-            </div>
-          )}
-        </aside>
+              </div>
+            )}
+          </aside>
+        )}
       </div>
 
       {/* Fullscreen Tree Workspace Overlay (Vista Árbol) */}
@@ -1346,17 +1520,7 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
                 />
               </div>
 
-              <select
-                aria-label="Zoom del árbol"
-                value={treeZoom}
-                onChange={(e) => setTreeZoom(Number(e.target.value))}
-                className="px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-700"
-              >
-                <option value={0.65}>65%</option>
-                <option value={0.8}>80%</option>
-                <option value={1}>100%</option>
-                <option value={1.15}>115%</option>
-              </select>
+              {renderZoomControls()}
 
               <button
                 type="button"
@@ -1396,8 +1560,15 @@ export const SponsorshipTreeView: React.FC<SponsorshipTreeViewProps> = ({
           {renderVisibleLinesSection(true)}
 
           <div className="flex-1 min-h-0 flex">
-            <div className="flex-1 overflow-auto p-6 sm:p-10 bg-slate-50">
-              {renderTreeDiagramCanvas(treeZoom)}
+            <div className="flex-1 min-w-0 p-4 sm:p-6 bg-slate-50">
+              <FitTreeViewport
+                zoomMode={treeZoomMode}
+                manualZoom={treeZoom}
+                fitHeightToo
+                onFitScaleChange={setComputedFitScale}
+              >
+                {renderTreeDiagramCanvas()}
+              </FitTreeViewport>
             </div>
 
             {selectedMember && (
