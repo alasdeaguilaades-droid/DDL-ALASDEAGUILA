@@ -9,8 +9,10 @@ import {
   LogOut,
   Menu,
   Plus,
+  Presentation,
   UserCircle2,
   Users,
+  Video,
   X,
 } from 'lucide-react';
 import {
@@ -30,6 +32,8 @@ interface DashboardLayoutProps {
   onChangeWeek: (weekKey: string) => void;
   onOpenNewMember: () => void;
   onSignOut: () => void;
+  hasLiveTeaching?: boolean;
+  hasLiveDevotional?: boolean;
   children: React.ReactNode;
 }
 
@@ -39,6 +43,8 @@ const BASE_NAV_ITEMS: { id: AppSection; label: string; icon: React.ComponentType
   { id: 'education', label: 'Modelo Educativo', icon: BookOpenCheck },
   { id: 'members', label: 'Directorio de Red', icon: Users },
   { id: 'evidences', label: 'Evidencias de Labor', icon: Camera },
+  { id: 'teachings', label: 'Enseñanzas', icon: Presentation },
+  { id: 'devotional', label: 'Devocional Virtual', icon: Video },
 ];
 
 const SECTION_TITLES: Record<AppSection, string> = {
@@ -47,6 +53,8 @@ const SECTION_TITLES: Record<AppSection, string> = {
   education: 'Control del Modelo Educativo',
   members: 'Directorio de Miembros Asignados',
   evidences: 'Evidencias Fotográficas de Labor',
+  teachings: 'Enseñanzas',
+  devotional: 'Devocional Virtual',
   branches: 'Filiales',
   fund: 'Fondo General DDL',
   reports: 'Reportes de la Obra',
@@ -62,6 +70,8 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
   onChangeWeek,
   onOpenNewMember,
   onSignOut,
+  hasLiveTeaching = false,
+  hasLiveDevotional = false,
   children,
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -122,6 +132,18 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
             >
               <Icon className="w-4 h-4 shrink-0" />
               <span className="truncate">{item.label}</span>
+              {item.id === 'teachings' && hasLiveTeaching && (
+                <span
+                  className="ml-auto w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0"
+                  title="Enseñanza en vivo"
+                />
+              )}
+              {item.id === 'devotional' && hasLiveDevotional && (
+                <span
+                  className="ml-auto w-2 h-2 rounded-full bg-red-500 animate-pulse shrink-0"
+                  title="Devocional Virtual en vivo"
+                />
+              )}
             </button>
           );
         })}

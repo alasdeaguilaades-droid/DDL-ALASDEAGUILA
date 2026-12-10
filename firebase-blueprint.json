@@ -897,7 +897,7 @@
       "properties": {
         "type": {
           "type": "string",
-          "enum": ["month_closure", "leader_announcement"]
+          "enum": ["month_closure", "leader_announcement", "teaching_invite", "devotional_invite"]
         },
         "senderUid": {
           "type": "string",
@@ -966,6 +966,18 @@
         },
         "read": {
           "type": "boolean"
+        },
+        "teachingId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "devotionalId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
         "createdAt": {
           "type": "string",
@@ -1197,6 +1209,461 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "TeachingSession": {
+      "title": "TeachingSession",
+      "description": "Sesión en vivo de enseñanza compartida con presentación/PDF y pizarra interactiva sincronizada con los discípulos.",
+      "type": "object",
+      "properties": {
+        "hostUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hostName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "hostLevel": {
+          "type": "string",
+          "enum": [
+            "Oyente",
+            "Miembro",
+            "Discípulo",
+            "Líder de Línea",
+            "Líder Pastoral",
+            "Pastor de Filial",
+            "Pastor"
+          ]
+        },
+        "branch": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 140
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 140
+        },
+        "fileType": {
+          "type": "string",
+          "enum": ["pdf", "pptx", "image", "blank"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Preparada", "En Vivo", "Finalizada"]
+        },
+        "currentSlideIndex": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 59
+        },
+        "totalSlides": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60
+        },
+        "allowDiscipleDraw": {
+          "type": "boolean"
+        },
+        "pointerVisible": {
+          "type": "boolean"
+        },
+        "pointerX": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "pointerY": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "startedAtMs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "notifiedCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "hostUid",
+        "hostName",
+        "hostLevel",
+        "branch",
+        "title",
+        "fileName",
+        "fileType",
+        "status",
+        "currentSlideIndex",
+        "totalSlides",
+        "allowDiscipleDraw",
+        "pointerVisible",
+        "pointerX",
+        "pointerY",
+        "startedAtMs",
+        "notifiedCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TeachingParticipant": {
+      "title": "TeachingParticipant",
+      "description": "Miembro de la línea discipular habilitado para seguir en tiempo real una enseñanza.",
+      "type": "object",
+      "properties": {
+        "teachingId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hostUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "participantUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "memberId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "memberName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "lineName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "teachingId",
+        "hostUid",
+        "participantUid",
+        "memberId",
+        "memberName",
+        "lineName",
+        "joinedAt"
+      ]
+    },
+    "TeachingSlide": {
+      "title": "TeachingSlide",
+      "description": "Diapositiva individual renderizada de un PDF, presentación o pizarra para la sesión de enseñanza.",
+      "type": "object",
+      "properties": {
+        "teachingId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hostUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "slideIndex": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 59
+        },
+        "title": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 140
+        },
+        "bodyText": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 2000
+        },
+        "imageDataUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 450000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "teachingId",
+        "hostUid",
+        "slideIndex",
+        "title",
+        "bodyText",
+        "imageDataUrl",
+        "createdAt"
+      ]
+    },
+    "TeachingStroke": {
+      "title": "TeachingStroke",
+      "description": "Trazo o anotación en la pizarra interactiva compartida sincronizada en tiempo real.",
+      "type": "object",
+      "properties": {
+        "teachingId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "slideIndex": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 59
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "tool": {
+          "type": "string",
+          "enum": ["pen", "highlighter", "arrow", "rect", "text"]
+        },
+        "color": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "width": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 24
+        },
+        "pointsEncoded": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 24000,
+          "pattern": "^[0-9,;.-]*$"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 240
+        },
+        "createdAtMs": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "teachingId",
+        "slideIndex",
+        "authorUid",
+        "authorName",
+        "tool",
+        "color",
+        "width",
+        "pointsEncoded",
+        "text",
+        "createdAtMs",
+        "createdAt"
+      ]
+    },
+    "VirtualDevotional": {
+      "title": "VirtualDevotional",
+      "description": "Sesión en vivo de Devocional Virtual tipo Seminario Web / Foro con anfitrión, panelistas con intercambio de pantallas y espectadores públicos.",
+      "type": "object",
+      "properties": {
+        "hostUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "hostName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "hostLevel": {
+          "type": "string",
+          "enum": ["Líder Pastoral", "Pastor de Filial", "Pastor"]
+        },
+        "branch": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "topic": { "type": "string", "minLength": 0, "maxLength": 240 },
+        "status": { "type": "string", "enum": ["Preparado", "En Vivo", "Finalizado"] },
+        "stageMode": { "type": "string", "enum": ["forum", "spotlight"] },
+        "activeStageUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "panelistUids": { "type": "array", "maxItems": 15 },
+        "allowPanelistSwap": { "type": "boolean" },
+        "allowViewerChat": { "type": "boolean" },
+        "qualificationRefType": { "type": "string", "enum": ["role", "payout", "closure_notification"] },
+        "qualificationRefId": { "type": "string", "minLength": 0, "maxLength": 140 },
+        "startedAtMs": { "type": "integer", "minimum": 0 },
+        "endedAtMs": { "type": "integer", "minimum": 0 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "hostUid",
+        "hostName",
+        "hostLevel",
+        "branch",
+        "title",
+        "topic",
+        "status",
+        "stageMode",
+        "activeStageUid",
+        "panelistUids",
+        "allowPanelistSwap",
+        "allowViewerChat",
+        "qualificationRefType",
+        "qualificationRefId",
+        "startedAtMs",
+        "endedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DevotionalPanelist": {
+      "title": "DevotionalPanelist",
+      "description": "Estado multimedia y rol de cada panelista o anfitrión dentro del Devocional Virtual.",
+      "type": "object",
+      "properties": {
+        "devotionalId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "hostUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "level": {
+          "type": "string",
+          "enum": ["Oyente", "Miembro", "Discípulo", "Líder de Línea", "Líder Pastoral", "Pastor de Filial", "Pastor"]
+        },
+        "role": { "type": "string", "enum": ["host", "panelist"] },
+        "sessionId": { "type": "string", "minLength": 0, "maxLength": 64 },
+        "cameraOn": { "type": "boolean" },
+        "micOn": { "type": "boolean" },
+        "screenSharing": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "devotionalId",
+        "hostUid",
+        "uid",
+        "name",
+        "level",
+        "role",
+        "sessionId",
+        "cameraOn",
+        "micOn",
+        "screenSharing",
+        "updatedAt"
+      ]
+    },
+    "DevotionalPresence": {
+      "title": "DevotionalPresence",
+      "description": "Presencia en vivo por sesión para conteo de conectados y enrutamiento WebRTC.",
+      "type": "object",
+      "properties": {
+        "devotionalId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sessionId": { "type": "string", "minLength": 8, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "role": { "type": "string", "enum": ["host", "panelist", "viewer"] },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 50 },
+        "lastSeenMs": { "type": "integer", "minimum": 0 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "devotionalId",
+        "sessionId",
+        "uid",
+        "role",
+        "displayName",
+        "lastSeenMs",
+        "updatedAt"
+      ]
+    },
+    "DevotionalMessage": {
+      "title": "DevotionalMessage",
+      "description": "Mensajes cortos y reacciones con emojis religiosos visibles para anfitrión, panelistas y espectadores.",
+      "type": "object",
+      "properties": {
+        "devotionalId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kind": { "type": "string", "enum": ["chat", "emoji"] },
+        "emoji": { "type": "string", "minLength": 0, "maxLength": 12 },
+        "text": { "type": "string", "minLength": 0, "maxLength": 180 },
+        "senderRole": { "type": "string", "enum": ["host", "panelist", "viewer"] },
+        "senderName": { "type": "string", "minLength": 2, "maxLength": 50 },
+        "senderSessionId": { "type": "string", "minLength": 8, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAtMs": { "type": "integer", "minimum": 1 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "devotionalId",
+        "kind",
+        "emoji",
+        "text",
+        "senderRole",
+        "senderName",
+        "senderSessionId",
+        "createdAtMs",
+        "createdAt"
+      ]
+    },
+    "DevotionalSignal": {
+      "title": "DevotionalSignal",
+      "description": "Señalización WebRTC efímera entre anfitrión, panelistas y espectadores.",
+      "type": "object",
+      "properties": {
+        "devotionalId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fromSessionId": { "type": "string", "minLength": 8, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "toSessionId": { "type": "string", "minLength": 8, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fromUid": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "fromRole": { "type": "string", "enum": ["host", "panelist", "viewer"] },
+        "kind": { "type": "string", "enum": ["offer", "answer", "ice"] },
+        "payload": { "type": "string", "minLength": 2, "maxLength": 16000 },
+        "createdAtMs": { "type": "integer", "minimum": 1 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "devotionalId",
+        "fromSessionId",
+        "toSessionId",
+        "fromUid",
+        "fromRole",
+        "kind",
+        "payload",
+        "createdAtMs",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -1250,7 +1717,7 @@
     },
     "/notifications/{notificationId}": {
       "schema": { "$ref": "#/entities/NotificationItem" },
-      "description": "Notificaciones de cierre de mes y avisos enviados por líderes a sus líneas discipulares."
+      "description": "Notificaciones de cierre de mes, avisos y convocatorias a enseñanzas o devocionales virtuales."
     },
     "/branches/{branchId}": {
       "schema": { "$ref": "#/entities/FilialBranch" },
@@ -1259,6 +1726,42 @@
     "/branchInvitations/{code}": {
       "schema": { "$ref": "#/entities/BranchInvitation" },
       "description": "Códigos de invitación exclusivos FIL-XXXXXX para pastores de filial."
+    },
+    "/teachings/{teachingId}": {
+      "schema": { "$ref": "#/entities/TeachingSession" },
+      "description": "Sesiones en vivo de Enseñanzas compartidas con presentación y pizarra interactiva."
+    },
+    "/teachings/{teachingId}/participants/{participantUid}": {
+      "schema": { "$ref": "#/entities/TeachingParticipant" },
+      "description": "Participantes bajo la línea discipular autorizados para seguir una enseñanza."
+    },
+    "/teachings/{teachingId}/slides/{slideDocId}": {
+      "schema": { "$ref": "#/entities/TeachingSlide" },
+      "description": "Diapositivas individuales de la enseñanza compartida."
+    },
+    "/teachings/{teachingId}/strokes/{strokeId}": {
+      "schema": { "$ref": "#/entities/TeachingStroke" },
+      "description": "Trazos de la pizarra interactiva compartida por diapositiva."
+    },
+    "/devotionals/{devotionalId}": {
+      "schema": { "$ref": "#/entities/VirtualDevotional" },
+      "description": "Sesiones en vivo de Devocional Virtual tipo Seminario Web y Foro."
+    },
+    "/devotionals/{devotionalId}/panelists/{panelistUid}": {
+      "schema": { "$ref": "#/entities/DevotionalPanelist" },
+      "description": "Panelistas seleccionados y anfitrión del Devocional Virtual."
+    },
+    "/devotionals/{devotionalId}/presence/{sessionId}": {
+      "schema": { "$ref": "#/entities/DevotionalPresence" },
+      "description": "Sesiones activas conectadas (anfitrión, panelistas y espectadores)."
+    },
+    "/devotionals/{devotionalId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/DevotionalMessage" },
+      "description": "Mensajes cortos y emojis religiosos en vivo."
+    },
+    "/devotionals/{devotionalId}/signals/{signalId}": {
+      "schema": { "$ref": "#/entities/DevotionalSignal" },
+      "description": "Señales WebRTC para video, audio y compartición de pantalla."
     }
   }
 }

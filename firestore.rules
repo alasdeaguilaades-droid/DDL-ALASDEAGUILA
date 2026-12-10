@@ -480,9 +480,9 @@ service cloud.firestore {
       ]) && data.keys().hasOnly([
         'type', 'senderUid', 'senderName', 'senderLevel', 'recipientUid', 'recipientMemberId',
         'lineName', 'title', 'message', 'monthKey', 'achievedLevel', 'monthlyPoints', 'read',
-        'createdAt', 'updatedAt'
+        'teachingId', 'devotionalId', 'createdAt', 'updatedAt'
       ]) &&
-      data.type in ['month_closure', 'leader_announcement'] &&
+      data.type in ['month_closure', 'leader_announcement', 'teaching_invite', 'devotional_invite'] &&
       isValidId(data.senderUid) &&
       data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 100 &&
       isValidLeadershipLevel(data.senderLevel) &&
@@ -495,8 +495,296 @@ service cloud.firestore {
       data.achievedLevel is string && data.achievedLevel.size() <= 40 &&
       data.monthlyPoints is int && data.monthlyPoints >= 0 && data.monthlyPoints <= 100 &&
       data.read is bool &&
+      (!('teachingId' in data) || isValidId(data.teachingId)) &&
+      (!('devotionalId' in data) || isValidId(data.devotionalId)) &&
+      (data.type != 'teaching_invite' || ('teachingId' in data && isValidId(data.teachingId))) &&
+      (data.type != 'devotional_invite' || ('devotionalId' in data && isValidId(data.devotionalId))) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
+    }
+
+    function isUplineHost(hostUid) {
+      return exists(/databases/$(database)/documents/leaders/$(request.auth.uid)) && (
+        (
+          'sponsorLeaderUid' in get(/databases/$(database)/documents/leaders/$(request.auth.uid)).data &&
+          get(/databases/$(database)/documents/leaders/$(request.auth.uid)).data.sponsorLeaderUid == hostUid
+        ) ||
+        (
+          'uplineUids' in get(/databases/$(database)/documents/leaders/$(request.auth.uid)).data &&
+          hostUid in get(/databases/$(database)/documents/leaders/$(request.auth.uid)).data.uplineUids
+        )
+      );
+    }
+
+    function canReadTeaching(teachingId) {
+      return exists(/databases/$(database)/documents/teachings/$(teachingId)) && (
+        get(/databases/$(database)/documents/teachings/$(teachingId)).data.hostUid == request.auth.uid ||
+        exists(/databases/$(database)/documents/teachings/$(teachingId)/participants/$(request.auth.uid)) ||
+        isUplineHost(get(/databases/$(database)/documents/teachings/$(teachingId)).data.hostUid)
+      );
+    }
+
+    function canDrawOnTeaching(teachingId) {
+      return exists(/databases/$(database)/documents/teachings/$(teachingId)) && (
+        get(/databases/$(database)/documents/teachings/$(teachingId)).data.hostUid == request.auth.uid ||
+        (
+          get(/databases/$(database)/documents/teachings/$(teachingId)).data.status == 'En Vivo' &&
+          get(/databases/$(database)/documents/teachings/$(teachingId)).data.allowDiscipleDraw == true &&
+          (
+            exists(/databases/$(database)/documents/teachings/$(teachingId)/participants/$(request.auth.uid)) ||
+            isUplineHost(get(/databases/$(database)/documents/teachings/$(teachingId)).data.hostUid)
+          )
+        )
+      );
+    }
+
+    function isValidTeachingSession(data) {
+      return data.keys().hasAll([
+        'hostUid', 'hostName', 'hostLevel', 'branch', 'title', 'fileName', 'fileType',
+        'status', 'currentSlideIndex', 'totalSlides', 'allowDiscipleDraw',
+        'pointerVisible', 'pointerX', 'pointerY', 'startedAtMs', 'notifiedCount',
+        'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'hostUid', 'hostName', 'hostLevel', 'branch', 'title', 'fileName', 'fileType',
+        'status', 'currentSlideIndex', 'totalSlides', 'allowDiscipleDraw',
+        'pointerVisible', 'pointerX', 'pointerY', 'startedAtMs', 'notifiedCount',
+        'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.hostUid) &&
+      data.hostName is string && data.hostName.size() >= 2 && data.hostName.size() <= 100 &&
+      isValidLeadershipLevel(data.hostLevel) &&
+      data.branch is string && data.branch.size() >= 2 && data.branch.size() <= 100 &&
+      data.title is string && data.title.size() >= 2 && data.title.size() <= 140 &&
+      data.fileName is string && data.fileName.size() <= 140 &&
+      data.fileType in ['pdf', 'pptx', 'image', 'blank'] &&
+      data.status in ['Preparada', 'En Vivo', 'Finalizada'] &&
+      data.currentSlideIndex is int && data.currentSlideIndex >= 0 && data.currentSlideIndex <= 59 &&
+      data.totalSlides is int && data.totalSlides >= 1 && data.totalSlides <= 60 &&
+      data.currentSlideIndex < data.totalSlides &&
+      data.allowDiscipleDraw is bool &&
+      data.pointerVisible is bool &&
+      data.pointerX is number && data.pointerX >= 0 && data.pointerX <= 1 &&
+      data.pointerY is number && data.pointerY >= 0 && data.pointerY <= 1 &&
+      data.startedAtMs is int && data.startedAtMs >= 0 &&
+      data.notifiedCount is int && data.notifiedCount >= 0 && data.notifiedCount <= 1000 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidTeachingParticipant(data, teachingId, participantUid) {
+      return data.keys().hasAll([
+        'teachingId', 'hostUid', 'participantUid', 'memberId', 'memberName', 'lineName', 'joinedAt'
+      ]) && data.keys().hasOnly([
+        'teachingId', 'hostUid', 'participantUid', 'memberId', 'memberName', 'lineName', 'joinedAt'
+      ]) &&
+      isValidId(data.teachingId) && data.teachingId == teachingId &&
+      isValidId(data.hostUid) &&
+      isValidId(data.participantUid) && data.participantUid == participantUid &&
+      isValidId(data.memberId) &&
+      data.memberName is string && data.memberName.size() >= 2 && data.memberName.size() <= 100 &&
+      data.lineName is string && data.lineName.size() <= 80 &&
+      data.joinedAt is timestamp;
+    }
+
+    function isValidTeachingSlide(data, teachingId) {
+      return data.keys().hasAll([
+        'teachingId', 'hostUid', 'slideIndex', 'title', 'bodyText', 'imageDataUrl', 'createdAt'
+      ]) && data.keys().hasOnly([
+        'teachingId', 'hostUid', 'slideIndex', 'title', 'bodyText', 'imageDataUrl', 'createdAt'
+      ]) &&
+      isValidId(data.teachingId) && data.teachingId == teachingId &&
+      isValidId(data.hostUid) &&
+      data.slideIndex is int && data.slideIndex >= 0 && data.slideIndex <= 59 &&
+      data.title is string && data.title.size() <= 140 &&
+      data.bodyText is string && data.bodyText.size() <= 2000 &&
+      data.imageDataUrl is string && data.imageDataUrl.size() <= 450000 &&
+      (data.imageDataUrl.size() == 0 || data.imageDataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,.*$')) &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidTeachingStroke(data, teachingId) {
+      return data.keys().hasAll([
+        'teachingId', 'slideIndex', 'authorUid', 'authorName', 'tool', 'color',
+        'width', 'pointsEncoded', 'text', 'createdAtMs', 'createdAt'
+      ]) && data.keys().hasOnly([
+        'teachingId', 'slideIndex', 'authorUid', 'authorName', 'tool', 'color',
+        'width', 'pointsEncoded', 'text', 'createdAtMs', 'createdAt'
+      ]) &&
+      isValidId(data.teachingId) && data.teachingId == teachingId &&
+      data.slideIndex is int && data.slideIndex >= 0 && data.slideIndex <= 59 &&
+      isValidId(data.authorUid) &&
+      data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 100 &&
+      data.tool in ['pen', 'highlighter', 'arrow', 'rect', 'text'] &&
+      data.color is string && data.color.matches('^#[0-9A-Fa-f]{6}$') &&
+      data.width is number && data.width >= 1 && data.width <= 24 &&
+      data.pointsEncoded is string && data.pointsEncoded.size() <= 24000 && data.pointsEncoded.matches('^[0-9,;.-]*$') &&
+      data.text is string && data.text.size() <= 240 &&
+      data.createdAtMs is int && data.createdAtMs >= 1 &&
+      data.createdAt is timestamp;
+    }
+
+    // Virtual Devotional Validators & Helpers
+    function isValidSessionId(sid) {
+      return sid is string && sid.size() >= 8 && sid.size() <= 64 && sid.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidReligiousEmoji(em) {
+      return em in ['', '🙏', '✝️', '🕊️', '📖', '❤️', '🙌', '🔥', '✨'];
+    }
+
+    function canHostDevotionalRule(data) {
+      return exists(/databases/$(database)/documents/leaders/$(request.auth.uid)) && (
+        get(/databases/$(database)/documents/leaders/$(request.auth.uid)).data.leadershipLevel in ['Pastor', 'Pastor de Filial'] ||
+        (
+          data.qualificationRefType == 'role' &&
+          get(/databases/$(database)/documents/leaders/$(request.auth.uid)).data.leadershipLevel == 'Líder Pastoral' &&
+          (
+            !('linkedMemberId' in get(/databases/$(database)/documents/leaders/$(request.auth.uid)).data) ||
+            get(/databases/$(database)/documents/leaders/$(request.auth.uid)).data.linkedMemberId == '' ||
+            !exists(/databases/$(database)/documents/members/$(get(/databases/$(database)/documents/leaders/$(request.auth.uid)).data.linkedMemberId)) ||
+            !('levelOverrideDurationMin' in get(/databases/$(database)/documents/members/$(get(/databases/$(database)/documents/leaders/$(request.auth.uid)).data.linkedMemberId)).data) ||
+            get(/databases/$(database)/documents/members/$(get(/databases/$(database)/documents/leaders/$(request.auth.uid)).data.linkedMemberId)).data.levelOverrideDurationMin == 0
+          )
+        ) ||
+        (
+          data.qualificationRefType == 'payout' &&
+          isValidId(data.qualificationRefId) &&
+          exists(/databases/$(database)/documents/leaderPayouts/$(data.qualificationRefId)) &&
+          get(/databases/$(database)/documents/leaderPayouts/$(data.qualificationRefId)).data.memberUid == request.auth.uid &&
+          get(/databases/$(database)/documents/leaderPayouts/$(data.qualificationRefId)).data.leadershipLevel == 'Líder Pastoral'
+        ) ||
+        (
+          data.qualificationRefType == 'closure_notification' &&
+          isValidId(data.qualificationRefId) &&
+          exists(/databases/$(database)/documents/notifications/$(data.qualificationRefId)) &&
+          get(/databases/$(database)/documents/notifications/$(data.qualificationRefId)).data.recipientUid == request.auth.uid &&
+          get(/databases/$(database)/documents/notifications/$(data.qualificationRefId)).data.type == 'month_closure' &&
+          get(/databases/$(database)/documents/notifications/$(data.qualificationRefId)).data.achievedLevel == 'Líder Pastoral'
+        )
+      );
+    }
+
+    function isDevotionalHost(devotionalId) {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/devotionals/$(devotionalId)) &&
+        get(/databases/$(database)/documents/devotionals/$(devotionalId)).data.hostUid == request.auth.uid;
+    }
+
+    function isDevotionalPanelist(devotionalId) {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/devotionals/$(devotionalId)) && (
+          get(/databases/$(database)/documents/devotionals/$(devotionalId)).data.hostUid == request.auth.uid ||
+          request.auth.uid in get(/databases/$(database)/documents/devotionals/$(devotionalId)).data.panelistUids
+        );
+    }
+
+    function isDevotionalLive(devotionalId) {
+      return exists(/databases/$(database)/documents/devotionals/$(devotionalId)) &&
+        get(/databases/$(database)/documents/devotionals/$(devotionalId)).data.status == 'En Vivo';
+    }
+
+    function isValidVirtualDevotional(data) {
+      return data.keys().hasAll([
+        'hostUid', 'hostName', 'hostLevel', 'branch', 'title', 'topic', 'status',
+        'stageMode', 'activeStageUid', 'panelistUids', 'allowPanelistSwap', 'allowViewerChat',
+        'qualificationRefType', 'qualificationRefId', 'startedAtMs', 'endedAtMs',
+        'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'hostUid', 'hostName', 'hostLevel', 'branch', 'title', 'topic', 'status',
+        'stageMode', 'activeStageUid', 'panelistUids', 'allowPanelistSwap', 'allowViewerChat',
+        'qualificationRefType', 'qualificationRefId', 'startedAtMs', 'endedAtMs',
+        'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.hostUid) &&
+      data.hostName is string && data.hostName.size() >= 2 && data.hostName.size() <= 100 &&
+      data.hostLevel in ['Líder Pastoral', 'Pastor de Filial', 'Pastor'] &&
+      data.branch is string && data.branch.size() >= 2 && data.branch.size() <= 100 &&
+      data.title is string && data.title.size() >= 2 && data.title.size() <= 140 &&
+      data.topic is string && data.topic.size() <= 240 &&
+      data.status in ['Preparado', 'En Vivo', 'Finalizado'] &&
+      data.stageMode in ['forum', 'spotlight'] &&
+      isValidId(data.activeStageUid) &&
+      isValidUidList(data.panelistUids) &&
+      data.allowPanelistSwap is bool &&
+      data.allowViewerChat is bool &&
+      data.qualificationRefType in ['role', 'payout', 'closure_notification'] &&
+      data.qualificationRefId is string && data.qualificationRefId.size() <= 140 &&
+      data.startedAtMs is int && data.startedAtMs >= 0 &&
+      data.endedAtMs is int && data.endedAtMs >= 0 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidDevotionalPanelist(data, devotionalId, panelistUid) {
+      return data.keys().hasAll([
+        'devotionalId', 'hostUid', 'uid', 'name', 'level', 'role',
+        'sessionId', 'cameraOn', 'micOn', 'screenSharing', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'devotionalId', 'hostUid', 'uid', 'name', 'level', 'role',
+        'sessionId', 'cameraOn', 'micOn', 'screenSharing', 'updatedAt'
+      ]) &&
+      isValidId(data.devotionalId) && data.devotionalId == devotionalId &&
+      isValidId(data.hostUid) &&
+      isValidId(data.uid) && data.uid == panelistUid &&
+      data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
+      isValidLeadershipLevel(data.level) &&
+      data.role in ['host', 'panelist'] &&
+      data.sessionId is string && data.sessionId.size() <= 64 &&
+      data.cameraOn is bool &&
+      data.micOn is bool &&
+      data.screenSharing is bool &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidDevotionalPresence(data, devotionalId, sessionId) {
+      return data.keys().hasAll([
+        'devotionalId', 'sessionId', 'uid', 'role', 'displayName', 'lastSeenMs', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'devotionalId', 'sessionId', 'uid', 'role', 'displayName', 'lastSeenMs', 'updatedAt'
+      ]) &&
+      isValidId(data.devotionalId) && data.devotionalId == devotionalId &&
+      isValidSessionId(data.sessionId) && data.sessionId == sessionId &&
+      data.uid is string && data.uid.size() <= 128 &&
+      data.role in ['host', 'panelist', 'viewer'] &&
+      data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 50 &&
+      data.lastSeenMs is int && data.lastSeenMs >= 0 &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidDevotionalMessage(data, devotionalId) {
+      return data.keys().hasAll([
+        'devotionalId', 'kind', 'emoji', 'text', 'senderRole', 'senderName', 'senderSessionId', 'createdAtMs', 'createdAt'
+      ]) && data.keys().hasOnly([
+        'devotionalId', 'kind', 'emoji', 'text', 'senderRole', 'senderName', 'senderSessionId', 'createdAtMs', 'createdAt'
+      ]) &&
+      isValidId(data.devotionalId) && data.devotionalId == devotionalId &&
+      data.kind in ['chat', 'emoji'] &&
+      data.emoji is string && isValidReligiousEmoji(data.emoji) &&
+      data.text is string && data.text.size() <= 180 &&
+      (data.kind != 'emoji' || data.emoji != '') &&
+      (data.kind != 'chat' || data.text.size() >= 1) &&
+      data.senderRole in ['host', 'panelist', 'viewer'] &&
+      data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 50 &&
+      isValidSessionId(data.senderSessionId) &&
+      data.createdAtMs is int && data.createdAtMs >= 1 &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidDevotionalSignal(data, devotionalId) {
+      return data.keys().hasAll([
+        'devotionalId', 'fromSessionId', 'toSessionId', 'fromUid', 'fromRole', 'kind', 'payload', 'createdAtMs', 'createdAt'
+      ]) && data.keys().hasOnly([
+        'devotionalId', 'fromSessionId', 'toSessionId', 'fromUid', 'fromRole', 'kind', 'payload', 'createdAtMs', 'createdAt'
+      ]) &&
+      isValidId(data.devotionalId) && data.devotionalId == devotionalId &&
+      isValidSessionId(data.fromSessionId) &&
+      isValidSessionId(data.toSessionId) &&
+      data.fromUid is string && data.fromUid.size() <= 128 &&
+      data.fromRole in ['host', 'panelist', 'viewer'] &&
+      data.kind in ['offer', 'answer', 'ice'] &&
+      data.payload is string && data.payload.size() >= 2 && data.payload.size() <= 16000 &&
+      data.createdAtMs is int && data.createdAtMs >= 1 &&
+      data.createdAt is timestamp;
     }
 
     // 1. Leader Operational Profiles
@@ -1172,20 +1460,51 @@ service cloud.firestore {
         incoming().read == false &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        exists(/databases/$(database)/documents/members/$(incoming().recipientMemberId)) &&
-        'linkedUid' in get(/databases/$(database)/documents/members/$(incoming().recipientMemberId)).data &&
-        get(/databases/$(database)/documents/members/$(incoming().recipientMemberId)).data.linkedUid == incoming().recipientUid &&
         (
-          get(/databases/$(database)/documents/members/$(incoming().recipientMemberId)).data.leaderUid == request.auth.uid ||
           (
-            'uplineUids' in get(/databases/$(database)/documents/members/$(incoming().recipientMemberId)).data &&
-            request.auth.uid in get(/databases/$(database)/documents/members/$(incoming().recipientMemberId)).data.uplineUids
+            exists(/databases/$(database)/documents/members/$(incoming().recipientMemberId)) &&
+            'linkedUid' in get(/databases/$(database)/documents/members/$(incoming().recipientMemberId)).data &&
+            get(/databases/$(database)/documents/members/$(incoming().recipientMemberId)).data.linkedUid == incoming().recipientUid &&
+            (
+              get(/databases/$(database)/documents/members/$(incoming().recipientMemberId)).data.leaderUid == request.auth.uid ||
+              (
+                'uplineUids' in get(/databases/$(database)/documents/members/$(incoming().recipientMemberId)).data &&
+                request.auth.uid in get(/databases/$(database)/documents/members/$(incoming().recipientMemberId)).data.uplineUids
+              ) ||
+              isDirectSponsorOf(get(/databases/$(database)/documents/members/$(incoming().recipientMemberId)).data)
+            ) &&
+            (
+              incoming().type == 'leader_announcement' ||
+              (incoming().type == 'month_closure' && isPastoralRole()) ||
+              (
+                incoming().type == 'teaching_invite' &&
+                'teachingId' in incoming() &&
+                isValidId(incoming().teachingId) &&
+                existsAfter(/databases/$(database)/documents/teachings/$(incoming().teachingId)) &&
+                getAfter(/databases/$(database)/documents/teachings/$(incoming().teachingId)).data.hostUid == request.auth.uid
+              ) ||
+              (
+                incoming().type == 'devotional_invite' &&
+                'devotionalId' in incoming() &&
+                isValidId(incoming().devotionalId) &&
+                existsAfter(/databases/$(database)/documents/devotionals/$(incoming().devotionalId)) &&
+                getAfter(/databases/$(database)/documents/devotionals/$(incoming().devotionalId)).data.hostUid == request.auth.uid &&
+                incoming().recipientUid in getAfter(/databases/$(database)/documents/devotionals/$(incoming().devotionalId)).data.panelistUids
+              )
+            )
           ) ||
-          isDirectSponsorOf(get(/databases/$(database)/documents/members/$(incoming().recipientMemberId)).data)
-        ) &&
-        (
-          incoming().type == 'leader_announcement' ||
-          (incoming().type == 'month_closure' && isPastoralRole())
+          (
+            incoming().type == 'devotional_invite' &&
+            'devotionalId' in incoming() &&
+            isValidId(incoming().devotionalId) &&
+            existsAfter(/databases/$(database)/documents/devotionals/$(incoming().devotionalId)) &&
+            getAfter(/databases/$(database)/documents/devotionals/$(incoming().devotionalId)).data.hostUid == request.auth.uid &&
+            incoming().recipientUid in getAfter(/databases/$(database)/documents/devotionals/$(incoming().devotionalId)).data.panelistUids &&
+            isGeneralPastor() &&
+            exists(/databases/$(database)/documents/branches/$(incoming().recipientMemberId)) &&
+            get(/databases/$(database)/documents/branches/$(incoming().recipientMemberId)).data.generalPastorUid == request.auth.uid &&
+            get(/databases/$(database)/documents/branches/$(incoming().recipientMemberId)).data.filialPastorUid == incoming().recipientUid
+          )
         );
       allow update: if isVerifiedUser() &&
         isValidId(notificationId) &&
@@ -1212,6 +1531,288 @@ service cloud.firestore {
         existing().recipientUid == request.auth.uid ||
         existing().senderUid == request.auth.uid
       );
+    }
+
+    // 13. Live Teachings & Interactive Shared Whiteboard
+    match /teachings/{teachingId} {
+      allow get: if isVerifiedUser() && isValidId(teachingId) && (
+        resource == null ||
+        existing().hostUid == request.auth.uid ||
+        exists(/databases/$(database)/documents/teachings/$(teachingId)/participants/$(request.auth.uid)) ||
+        isUplineHost(existing().hostUid)
+      );
+      allow list: if isVerifiedUser() && (
+        existing().hostUid == request.auth.uid ||
+        isUplineHost(existing().hostUid)
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(teachingId) &&
+        isValidTeachingSession(incoming()) &&
+        incoming().hostUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(teachingId) &&
+        isValidTeachingSession(incoming()) &&
+        existing().hostUid == request.auth.uid &&
+        incoming().hostUid == existing().hostUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isVerifiedUser() && isValidId(teachingId) && existing().hostUid == request.auth.uid;
+
+      match /participants/{participantUid} {
+        allow get: if isVerifiedUser() && isValidId(teachingId) && isValidId(participantUid) && (
+          resource == null ||
+          request.auth.uid == participantUid ||
+          (
+            exists(/databases/$(database)/documents/teachings/$(teachingId)) &&
+            get(/databases/$(database)/documents/teachings/$(teachingId)).data.hostUid == request.auth.uid
+          )
+        );
+        allow list: if isVerifiedUser() && isValidId(teachingId) && (
+          existing().participantUid == request.auth.uid ||
+          (
+            exists(/databases/$(database)/documents/teachings/$(teachingId)) &&
+            get(/databases/$(database)/documents/teachings/$(teachingId)).data.hostUid == request.auth.uid
+          )
+        );
+        allow create: if isVerifiedUser() &&
+          isValidId(teachingId) &&
+          isValidId(participantUid) &&
+          isValidTeachingParticipant(incoming(), teachingId, participantUid) &&
+          incoming().hostUid == request.auth.uid &&
+          incoming().joinedAt == request.time &&
+          existsAfter(/databases/$(database)/documents/teachings/$(teachingId)) &&
+          getAfter(/databases/$(database)/documents/teachings/$(teachingId)).data.hostUid == request.auth.uid;
+        allow update: if isVerifiedUser() &&
+          isValidId(teachingId) &&
+          isValidId(participantUid) &&
+          isValidTeachingParticipant(incoming(), teachingId, participantUid) &&
+          incoming().teachingId == existing().teachingId &&
+          incoming().hostUid == existing().hostUid &&
+          incoming().participantUid == existing().participantUid &&
+          incoming().memberId == existing().memberId &&
+          incoming().joinedAt == request.time &&
+          (
+            existing().hostUid == request.auth.uid ||
+            (
+              request.auth.uid == participantUid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['joinedAt'])
+            )
+          );
+        allow delete: if isVerifiedUser() && isValidId(teachingId) &&
+          exists(/databases/$(database)/documents/teachings/$(teachingId)) &&
+          get(/databases/$(database)/documents/teachings/$(teachingId)).data.hostUid == request.auth.uid;
+      }
+
+      match /slides/{slideDocId} {
+        allow get, list: if isVerifiedUser() && isValidId(teachingId) && canReadTeaching(teachingId);
+        allow create, update: if isVerifiedUser() &&
+          isValidId(teachingId) &&
+          isValidId(slideDocId) &&
+          isValidTeachingSlide(incoming(), teachingId) &&
+          incoming().hostUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          existsAfter(/databases/$(database)/documents/teachings/$(teachingId)) &&
+          getAfter(/databases/$(database)/documents/teachings/$(teachingId)).data.hostUid == request.auth.uid;
+        allow delete: if isVerifiedUser() && isValidId(teachingId) &&
+          exists(/databases/$(database)/documents/teachings/$(teachingId)) &&
+          get(/databases/$(database)/documents/teachings/$(teachingId)).data.hostUid == request.auth.uid;
+      }
+
+      match /strokes/{strokeId} {
+        allow get, list: if isVerifiedUser() && isValidId(teachingId) && canReadTeaching(teachingId);
+        allow create: if isVerifiedUser() &&
+          isValidId(teachingId) &&
+          isValidId(strokeId) &&
+          isValidTeachingStroke(incoming(), teachingId) &&
+          incoming().authorUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          canDrawOnTeaching(teachingId);
+        allow update: if false;
+        allow delete: if isVerifiedUser() && isValidId(teachingId) && isValidId(strokeId) && (
+          (
+            exists(/databases/$(database)/documents/teachings/$(teachingId)) &&
+            get(/databases/$(database)/documents/teachings/$(teachingId)).data.hostUid == request.auth.uid
+          ) ||
+          (
+            existing().authorUid == request.auth.uid &&
+            canDrawOnTeaching(teachingId)
+          )
+        );
+      }
+    }
+
+    // 14. Virtual Devotional Webinar / Forum & Public Spectator Feed
+    match /devotionals/{devotionalId} {
+      allow get: if isValidId(devotionalId) && (
+        (resource != null && existing().status == 'En Vivo') ||
+        (
+          isVerifiedUser() && (
+            resource == null ||
+            existing().hostUid == request.auth.uid ||
+            request.auth.uid in existing().panelistUids
+          )
+        )
+      );
+      allow list: if (existing().status == 'En Vivo') || (
+        isVerifiedUser() && (
+          existing().hostUid == request.auth.uid ||
+          request.auth.uid in existing().panelistUids
+        )
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(devotionalId) &&
+        isValidVirtualDevotional(incoming()) &&
+        incoming().hostUid == request.auth.uid &&
+        canHostDevotionalRule(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(devotionalId) &&
+        isValidVirtualDevotional(incoming()) &&
+        incoming().hostUid == existing().hostUid &&
+        incoming().qualificationRefType == existing().qualificationRefType &&
+        incoming().qualificationRefId == existing().qualificationRefId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          existing().hostUid == request.auth.uid ||
+          (
+            existing().status == 'En Vivo' &&
+            existing().allowPanelistSwap == true &&
+            request.auth.uid in existing().panelistUids &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['activeStageUid', 'stageMode', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(devotionalId) && existing().hostUid == request.auth.uid;
+
+      match /panelists/{panelistUid} {
+        allow get: if isValidId(devotionalId) && isValidId(panelistUid) && (
+          isDevotionalLive(devotionalId) || isDevotionalPanelist(devotionalId)
+        );
+        allow list: if isValidId(devotionalId) && (
+          isDevotionalLive(devotionalId) || isDevotionalPanelist(devotionalId)
+        );
+        allow create: if isVerifiedUser() &&
+          isValidId(devotionalId) &&
+          isValidId(panelistUid) &&
+          isValidDevotionalPanelist(incoming(), devotionalId, panelistUid) &&
+          incoming().hostUid == request.auth.uid &&
+          incoming().updatedAt == request.time &&
+          existsAfter(/databases/$(database)/documents/devotionals/$(devotionalId)) &&
+          getAfter(/databases/$(database)/documents/devotionals/$(devotionalId)).data.hostUid == request.auth.uid;
+        allow update: if isVerifiedUser() &&
+          isValidId(devotionalId) &&
+          isValidId(panelistUid) &&
+          isValidDevotionalPanelist(incoming(), devotionalId, panelistUid) &&
+          incoming().devotionalId == existing().devotionalId &&
+          incoming().hostUid == existing().hostUid &&
+          incoming().uid == existing().uid &&
+          incoming().updatedAt == request.time &&
+          (
+            existing().hostUid == request.auth.uid ||
+            (
+              request.auth.uid == panelistUid &&
+              isDevotionalPanelist(devotionalId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['sessionId', 'cameraOn', 'micOn', 'screenSharing', 'updatedAt'])
+            )
+          );
+        allow delete: if isDevotionalHost(devotionalId);
+      }
+
+      match /presence/{sessionId} {
+        allow get, list: if isValidId(devotionalId) && (
+          isDevotionalLive(devotionalId) || isDevotionalPanelist(devotionalId)
+        );
+        allow create: if isValidId(devotionalId) &&
+          isValidSessionId(sessionId) &&
+          isValidDevotionalPresence(incoming(), devotionalId, sessionId) &&
+          incoming().updatedAt == request.time &&
+          isDevotionalLive(devotionalId) &&
+          (
+            (incoming().role == 'viewer' && incoming().uid == '') ||
+            (
+              isVerifiedUser() &&
+              incoming().uid == request.auth.uid &&
+              (
+                (incoming().role == 'host' && isDevotionalHost(devotionalId)) ||
+                (incoming().role == 'panelist' && isDevotionalPanelist(devotionalId)) ||
+                incoming().role == 'viewer'
+              )
+            )
+          );
+        allow update: if isValidId(devotionalId) &&
+          isValidSessionId(sessionId) &&
+          isValidDevotionalPresence(incoming(), devotionalId, sessionId) &&
+          incoming().devotionalId == existing().devotionalId &&
+          incoming().sessionId == existing().sessionId &&
+          incoming().role == existing().role &&
+          incoming().uid == existing().uid &&
+          incoming().updatedAt == request.time &&
+          isDevotionalLive(devotionalId) &&
+          (
+            (existing().role == 'viewer' && existing().uid == '') ||
+            (isVerifiedUser() && existing().uid == request.auth.uid)
+          );
+        allow delete: if isVerifiedUser() &&
+          isValidId(devotionalId) &&
+          (existing().uid == request.auth.uid || isDevotionalHost(devotionalId));
+      }
+
+      match /messages/{messageId} {
+        allow get, list: if isValidId(devotionalId) && (
+          isDevotionalLive(devotionalId) || isDevotionalPanelist(devotionalId)
+        );
+        allow create: if isValidId(devotionalId) &&
+          isValidId(messageId) &&
+          isValidDevotionalMessage(incoming(), devotionalId) &&
+          incoming().createdAt == request.time &&
+          isDevotionalLive(devotionalId) &&
+          (
+            incoming().kind == 'emoji' ||
+            get(/databases/$(database)/documents/devotionals/$(devotionalId)).data.allowViewerChat == true ||
+            isDevotionalPanelist(devotionalId)
+          ) &&
+          (
+            incoming().senderRole == 'viewer' ||
+            (
+              isVerifiedUser() &&
+              (
+                (incoming().senderRole == 'host' && isDevotionalHost(devotionalId)) ||
+                (incoming().senderRole == 'panelist' && isDevotionalPanelist(devotionalId))
+              )
+            )
+          );
+        allow update: if false;
+        allow delete: if isDevotionalHost(devotionalId);
+      }
+
+      match /signals/{signalId} {
+        allow get, list: if isValidId(devotionalId) && (
+          isDevotionalLive(devotionalId) || isDevotionalPanelist(devotionalId)
+        );
+        allow create: if isValidId(devotionalId) &&
+          isValidId(signalId) &&
+          isValidDevotionalSignal(incoming(), devotionalId) &&
+          incoming().createdAt == request.time &&
+          isDevotionalLive(devotionalId) &&
+          (
+            (incoming().fromRole == 'viewer' && incoming().fromUid == '' && incoming().kind in ['answer', 'ice']) ||
+            (
+              isVerifiedUser() &&
+              incoming().fromUid == request.auth.uid &&
+              (
+                (incoming().fromRole == 'host' && isDevotionalHost(devotionalId)) ||
+                (incoming().fromRole == 'panelist' && isDevotionalPanelist(devotionalId))
+              )
+            )
+          );
+        allow update: if false;
+        allow delete: if isVerifiedUser() &&
+          isValidId(devotionalId) &&
+          (isDevotionalHost(devotionalId) || existing().fromUid == request.auth.uid || isDevotionalPanelist(devotionalId));
+      }
     }
   }
 }

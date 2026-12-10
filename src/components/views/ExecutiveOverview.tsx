@@ -14,11 +14,13 @@ import {
   Lock,
   Megaphone,
   Plus,
+  Presentation,
   ShieldCheck,
   Sparkles,
   Trash2,
   Unlock,
   Users,
+  Video,
   X,
 } from 'lucide-react';
 import {
@@ -58,6 +60,7 @@ import {
   NotificationItem,
   OfferingRecord,
   QUALIFICATION_TIERS,
+  VirtualDevotionalHostQualification,
   WEEKLY_TARGETS,
   WeeklyProgress,
   WorkEvidence,
@@ -94,6 +97,10 @@ interface ExecutiveOverviewProps {
   onMarkNotificationRead?: (id: string, read?: boolean) => Promise<void>;
   onMarkAllNotificationsRead?: (ids: string[]) => Promise<void>;
   onDeleteNotification?: (id: string) => Promise<void>;
+  onJoinTeaching?: (teachingId: string) => void;
+  devotionalHostQualification?: VirtualDevotionalHostQualification;
+  hasLiveDevotional?: boolean;
+  onJoinDevotional?: (devotionalId: string) => void;
   onApplyMemberLevels: (
     updates: { memberId: string; leadershipLevel: LeadershipLevel }[]
   ) => Promise<void>;
@@ -138,6 +145,10 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
   onMarkNotificationRead,
   onMarkAllNotificationsRead,
   onDeleteNotification,
+  onJoinTeaching,
+  devotionalHostQualification,
+  hasLiveDevotional = false,
+  onJoinDevotional,
   onApplyMemberLevels,
   onOverrideMemberLevel,
   onFinishTestOverride,
@@ -1250,6 +1261,27 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
           >
             <Megaphone className="w-4 h-4" />
             Hacer un aviso
+          </button>
+
+          <button
+            type="button"
+            disabled={!devotionalHostQualification?.eligible}
+            onClick={() => onNavigate('devotional')}
+            title={
+              devotionalHostQualification?.reason ||
+              'Solo Pastor General, Pastor de Filial o miembros que alcanzaron Líder Pastoral el mes anterior'
+            }
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap cursor-pointer ${
+              hasLiveDevotional
+                ? 'bg-emerald-50 text-emerald-900 border-emerald-300 hover:bg-emerald-100'
+                : 'text-slate-700 bg-white border-slate-300 hover:bg-slate-50'
+            }`}
+          >
+            <Video className="w-4 h-4 shrink-0" />
+            <span>DEVOCIONAL VIRTUAL</span>
+            {hasLiveDevotional && (
+              <span className="w-2 h-2 rounded-full bg-red-600 animate-pulse shrink-0" />
+            )}
           </button>
 
           <button
@@ -2602,27 +2634,37 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
                 ) : (
                   receivedNotifications.map((notif) => {
                     const isClosure = notif.type === 'month_closure';
+                    const isTeachingInvite = notif.type === 'teaching_invite';
+                    const isDevotionalInvite = notif.type === 'devotional_invite';
                     return (
                       <div
                         key={notif.id}
                         className={`rounded-xl border p-4 space-y-2.5 transition-colors ${
                           notif.read
                             ? 'border-slate-200 bg-white'
-                            : isClosure
-                              ? 'border-blue-300 bg-blue-50/70'
-                              : 'border-amber-300 bg-amber-50/60'
+                            : isTeachingInvite || isDevotionalInvite
+                              ? 'border-emerald-300 bg-emerald-50/70'
+                              : isClosure
+                                ? 'border-blue-300 bg-blue-50/70'
+                                : 'border-amber-300 bg-amber-50/60'
                         }`}
                       >
                         <div className="flex items-start justify-between gap-3">
                           <div className="flex items-start gap-2.5 min-w-0">
                             <div
                               className={`p-2 rounded-lg shrink-0 ${
-                                isClosure
-                                  ? 'bg-[#0B1136] text-white'
-                                  : 'bg-slate-100 text-[#0B1136]'
+                                isTeachingInvite || isDevotionalInvite
+                                  ? 'bg-emerald-700 text-white'
+                                  : isClosure
+                                    ? 'bg-[#0B1136] text-white'
+                                    : 'bg-slate-100 text-[#0B1136]'
                               }`}
                             >
-                              {isClosure ? (
+                              {isDevotionalInvite ? (
+                                <Video className="w-4 h-4" />
+                              ) : isTeachingInvite ? (
+                                <Presentation className="w-4 h-4" />
+                              ) : isClosure ? (
                                 <Sparkles className="w-4 h-4" />
                               ) : (
                                 <Megaphone className="w-4 h-4" />
@@ -2631,7 +2673,13 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
                             <div className="min-w-0 space-y-0.5">
                               <div className="flex flex-wrap items-center gap-2">
                                 <span className="text-xs font-semibold text-slate-500">
-                                  {isClosure ? 'Cierre de Mes' : 'Aviso de Línea'}
+                                  {isDevotionalInvite
+                                    ? 'Devocional Virtual en Vivo'
+                                    : isTeachingInvite
+                                      ? 'Enseñanza en Vivo'
+                                      : isClosure
+                                        ? 'Cierre de Mes'
+                                        : 'Aviso de Línea'}
                                   {notif.lineName ? ` · ${notif.lineName}` : ''}
                                 </span>
                                 {!notif.read && (
@@ -2671,6 +2719,44 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
                         <p className="text-xs text-slate-700 leading-relaxed whitespace-pre-line">
                           {notif.message}
                         </p>
+
+                        {isTeachingInvite && notif.teachingId && onJoinTeaching && (
+                          <div className="pt-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!notif.read && onMarkNotificationRead) {
+                                  void onMarkNotificationRead(notif.id, true);
+                                }
+                                setNotificationsOpen(false);
+                                onJoinTeaching(notif.teachingId!);
+                              }}
+                              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 transition-colors cursor-pointer"
+                            >
+                              <Presentation className="w-4 h-4 shrink-0" />
+                              Unirse a la enseñanza
+                            </button>
+                          </div>
+                        )}
+
+                        {isDevotionalInvite && notif.devotionalId && onJoinDevotional && (
+                          <div className="pt-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!notif.read && onMarkNotificationRead) {
+                                  void onMarkNotificationRead(notif.id, true);
+                                }
+                                setNotificationsOpen(false);
+                                onJoinDevotional(notif.devotionalId!);
+                              }}
+                              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 transition-colors cursor-pointer"
+                            >
+                              <Video className="w-4 h-4 shrink-0" />
+                              Unirse como Panelista
+                            </button>
+                          </div>
+                        )}
 
                         {isClosure && notif.achievedLevel && (
                           <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono text-slate-700 pt-1">
@@ -2712,7 +2798,13 @@ export const ExecutiveOverview: React.FC<ExecutiveOverviewProps> = ({
                     <div className="flex items-start justify-between gap-3">
                       <div className="space-y-0.5 min-w-0">
                         <div className="text-xs font-semibold text-slate-500">
-                          {notif.type === 'month_closure' ? 'Cierre de Mes' : 'Aviso Enviado'}
+                          {notif.type === 'month_closure'
+                            ? 'Cierre de Mes'
+                            : notif.type === 'devotional_invite'
+                              ? 'Convocatoria a Devocional Virtual'
+                              : notif.type === 'teaching_invite'
+                                ? 'Convocatoria a Enseñanza'
+                                : 'Aviso Enviado'}
                           {notif.lineName ? ` · Línea ${notif.lineName}` : ''}
                         </div>
                         <h3 className="text-sm font-bold text-slate-900">{notif.title}</h3>

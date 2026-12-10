@@ -1,6 +1,6 @@
 {
   "name": "DDL Alas de Águila AD",
   "description": "Centro de liderazgo y discipulado para el control estadístico de líneas discipulares, modelo educativo y evidencias de labor en Desarrollo de Discípulos y Líderes Asambleas de Dios.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["camera", "microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

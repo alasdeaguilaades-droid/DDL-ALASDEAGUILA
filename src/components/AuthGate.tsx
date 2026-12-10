@@ -1,12 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { User, signInWithPopup, signOut } from 'firebase/auth';
-import { ArrowRight, Check, KeyRound, Lock, LogOut, ShieldCheck, X } from 'lucide-react';
+import { ArrowRight, Check, KeyRound, Lock, LogOut, Radio, ShieldCheck, Video, X } from 'lucide-react';
 import { auth, googleProvider } from '../firebase/config';
 import {
   claimBranchInvitationAndRegisterPastor,
   claimInvitationAndRegisterLeader,
   lookupBranchInvitationByCode,
   lookupInvitationByCode,
+  subscribeToPublicLiveDevotionals,
 } from '../firebase/ddlService';
 import {
   BranchInvitation,
@@ -14,7 +15,9 @@ import {
   LeaderProfile,
   LeadershipLevel,
   VALIDATION_LIMITS,
+  VirtualDevotional,
 } from '../types/ddl';
+import { VirtualDevotionalStage } from './views/VirtualDevotionalStage';
 
 interface AuthGateProps {
   firebaseUser: User | null;
@@ -54,8 +57,20 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   const [inviteError, setInviteError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [publicLiveDevotionals, setPublicLiveDevotionals] = useState<VirtualDevotional[]>([]);
+  const [watchingDevotionalId, setWatchingDevotionalId] = useState<string | null>(null);
 
   const hasVerifiedCode = Boolean(verifiedInvite || verifiedBranchInvite);
+  const activePublicDevotional = publicLiveDevotionals[0] || null;
+
+  useEffect(() => {
+    if (authLoading || firebaseUser) {
+      setWatchingDevotionalId(null);
+      return;
+    }
+    const unsub = subscribeToPublicLiveDevotionals(setPublicLiveDevotionals);
+    return () => unsub();
+  }, [authLoading, firebaseUser]);
 
   const verifyInviteCode = async (rawCode: string) => {
     const normalized = rawCode.trim().toUpperCase();
@@ -578,6 +593,54 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     );
   }
 
+  // Public Guest Spectator Mode (strictly isolated from authenticated dashboard data)
+  if (!firebaseUser && watchingDevotionalId) {
+    const watchedDevotional =
+      publicLiveDevotionals.find((d) => d.id === watchingDevotionalId) || activePublicDevotional;
+
+    return (
+      <div className="min-h-screen bg-slate-50 flex flex-col">
+        <header className="sticky top-0 z-30 bg-[#0B1136] text-white border-b border-white/10 px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-lg overflow-hidden border border-white/15 shrink-0 bg-[#0B1136]">
+              <img
+                src="/assets/aistudio/DDL_FONDO_GRUPO_Mesa_de_trabajo_1_5c6e9b1e.jpg"
+                alt="DDL Alas de Águila AD"
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover"
+              />
+            </div>
+            <div className="min-w-0">
+              <div className="text-sm font-bold truncate">DDL Alas de Águila AD</div>
+              <div className="text-[11px] text-blue-200 truncate">
+                Invitado Espectador · Devocional Virtual
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setWatchingDevotionalId(null)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-white/10 hover:bg-white/20 border border-white/15 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Volver al portal
+          </button>
+        </header>
+
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1400px] w-full mx-auto">
+          <VirtualDevotionalStage
+            devotionalId={watchedDevotional?.id || watchingDevotionalId}
+            initialDevotional={watchedDevotional}
+            mode="viewer"
+            viewerUid=""
+            initialDisplayName="Invitado"
+            onExit={() => setWatchingDevotionalId(null)}
+          />
+        </main>
+      </div>
+    );
+  }
+
   // Step 1: Unauthenticated Sign-In / Invitation Registration Portal
   return (
     <div className="min-h-screen bg-slate-50 grid grid-cols-1 lg:grid-cols-12">
@@ -736,6 +799,45 @@ export const AuthGate: React.FC<AuthGateProps> = ({
               </div>
             </div>
           )}
+
+          {/* Public Guest Virtual Devotional Button */}
+          <div className="border-t border-slate-200 pt-5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
+                <Radio
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    activePublicDevotional ? 'text-red-600 animate-pulse' : 'text-slate-400'
+                  }`}
+                />
+                {activePublicDevotional ? 'Transmisión en vivo disponible' : 'Devocional Virtual'}
+              </span>
+              <span className="text-[11px] font-medium text-slate-500">
+                {activePublicDevotional ? 'En Vivo ahora' : 'Sin transmisión activa'}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              disabled={!activePublicDevotional}
+              onClick={() =>
+                activePublicDevotional && setWatchingDevotionalId(activePublicDevotional.id)
+              }
+              className={`w-full flex items-center justify-center gap-2.5 px-5 py-3 text-sm font-semibold rounded-lg border transition-colors whitespace-nowrap ${
+                activePublicDevotional
+                  ? 'bg-emerald-700 text-white border-emerald-700 hover:bg-emerald-800 cursor-pointer'
+                  : 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+              }`}
+            >
+              <Video className="w-4 h-4 shrink-0" />
+              <span>VER Devocional Virtual</span>
+            </button>
+
+            <p className="text-[11px] text-slate-500 leading-relaxed">
+              {activePublicDevotional
+                ? `"${activePublicDevotional.title}" con ${activePublicDevotional.hostName}. Entra como espectador invitado para ver el foro y enviar emojis religiosos o mensajes cortos.`
+                : 'Este botón se habilitará automáticamente cuando comience la transmisión en vivo del Devocional Virtual.'}
+            </p>
+          </div>
         </div>
       </div>
     </div>

@@ -5,7 +5,9 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -16,6 +18,12 @@ import {
 import {
   BranchInvitation,
   DEFAULT_FUND_DISTRIBUTION,
+  DevotionalMessage,
+  DevotionalPanelist,
+  DevotionalPresence,
+  DevotionalQualificationRefType,
+  DevotionalSignal,
+  DevotionalStageMode,
   EvidenceCategory,
   FilialBranch,
   FilialStatus,
@@ -36,8 +44,18 @@ import {
   NotificationItem,
   OfferingCategory,
   OfferingRecord,
+  ParsedTeachingSlide,
   PastoralTestOverrideDuration,
+  PersistedStrokeTool,
+  RELIGIOUS_EMOJIS,
+  TeachingFileType,
+  TeachingParticipant,
+  TeachingSession,
+  TeachingSlide,
+  TeachingStatus,
+  TeachingStroke,
   VALIDATION_LIMITS,
+  VirtualDevotional,
   WeeklyProgress,
   WorkEvidence,
   WorkReport,
@@ -2724,4 +2742,1281 @@ export async function fetchFilialFundSettings(
     return { ...DEFAULT_FUND_DISTRIBUTION };
   }
 }
+
+// ==========================================
+// Enseñanzas & Pizarra Interactiva Compartida
+// ==========================================
+
+export function subscribeToVisibleTeachings(params: {
+  uid: string;
+  authorityUids: string[];
+  invitedTeachingIds: string[];
+  onData: (teachings: TeachingSession[]) => void;
+  onError: (err: Error) => void;
+}): () => void {
+  const { uid, authorityUids, invitedTeachingIds, onData, onError } = params;
+  const ownMap = new Map<string, TeachingSession>();
+  const uplineMap = new Map<string, TeachingSession>();
+  const invitedMap = new Map<string, TeachingSession>();
+
+  const emitMerged = () => {
+    const merged = new Map<string, TeachingSession>();
+    for (const [id, item] of invitedMap.entries()) merged.set(id, item);
+    for (const [id, item] of uplineMap.entries()) merged.set(id, item);
+    for (const [id, item] of ownMap.entries()) merged.set(id, item);
+
+    const list = Array.from(merged.values()).sort((a, b) => {
+      const aLive = a.status === 'En Vivo' ? 1 : 0;
+      const bLive = b.status === 'En Vivo' ? 1 : 0;
+      if (aLive !== bLive) return bLive - aLive;
+      const aTs = a.updatedAt?.seconds || a.createdAt?.seconds || Math.round((a.startedAtMs || 0) / 1000);
+      const bTs = b.updatedAt?.seconds || b.createdAt?.seconds || Math.round((b.startedAtMs || 0) / 1000);
+      return bTs - aTs;
+    });
+    onData(list);
+  };
+
+  const unsubs: Array<() => void> = [];
+
+  unsubs.push(
+    onSnapshot(
+      query(collection(db, 'teachings'), where('hostUid', '==', uid)),
+      (snapshot) => {
+        ownMap.clear();
+        for (const d of snapshot.docs) {
+          ownMap.set(d.id, { id: d.id, ...(d.data() as Omit<TeachingSession, 'id'>) });
+        }
+        emitMerged();
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, 'teachings');
+        } catch (wrapped) {
+          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        }
+      }
+    )
+  );
+
+  const cleanAuthorities = Array.from(
+    new Set(authorityUids.filter((id) => id && id !== uid && VALIDATION_LIMITS.ID_REGEX.test(id)))
+  ).slice(0, 10);
+
+  if (cleanAuthorities.length > 0) {
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'teachings'), where('hostUid', 'in', cleanAuthorities)),
+        (snapshot) => {
+          uplineMap.clear();
+          for (const d of snapshot.docs) {
+            uplineMap.set(d.id, { id: d.id, ...(d.data() as Omit<TeachingSession, 'id'>) });
+          }
+          emitMerged();
+        },
+        () => {
+          // Graceful fallback if upline list cannot be queried yet
+        }
+      )
+    );
+  }
+
+  const cleanInvited = Array.from(
+    new Set(invitedTeachingIds.filter((id) => id && VALIDATION_LIMITS.ID_REGEX.test(id)))
+  ).slice(0, 10);
+
+  for (const tid of cleanInvited) {
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'teachings', tid),
+        (snap) => {
+          if (snap.exists()) {
+            invitedMap.set(snap.id, {
+              id: snap.id,
+              ...(snap.data() as Omit<TeachingSession, 'id'>),
+            });
+          } else {
+            invitedMap.delete(tid);
+          }
+          emitMerged();
+        },
+        () => {
+          // Ignore if invited teaching was removed by host
+        }
+      )
+    );
+  }
+
+  return () => {
+    for (const u of unsubs) u();
+  };
+}
+
+export function subscribeToTeachingWorkspace(params: {
+  teachingId: string;
+  viewerUid: string;
+  isHost: boolean;
+  onSession: (session: TeachingSession | null) => void;
+  onSlides: (slides: TeachingSlide[]) => void;
+  onStrokes: (strokes: TeachingStroke[]) => void;
+  onParticipants: (participants: TeachingParticipant[]) => void;
+  onError: (err: Error) => void;
+}): () => void {
+  const {
+    teachingId,
+    isHost,
+    onSession,
+    onSlides,
+    onStrokes,
+    onParticipants,
+    onError,
+  } = params;
+
+  const handleErr = (op: OperationType, path: string) => (error: unknown) => {
+    try {
+      handleFirestoreError(error, op, path);
+    } catch (wrapped) {
+      onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+    }
+  };
+
+  const unsubs: Array<() => void> = [];
+
+  unsubs.push(
+    onSnapshot(
+      doc(db, 'teachings', teachingId),
+      (snap) => {
+        if (!snap.exists()) {
+          onSession(null);
+        } else {
+          onSession({ id: snap.id, ...(snap.data() as Omit<TeachingSession, 'id'>) });
+        }
+      },
+      handleErr(OperationType.GET, `teachings/${teachingId}`)
+    )
+  );
+
+  unsubs.push(
+    onSnapshot(
+      collection(db, 'teachings', teachingId, 'slides'),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<TeachingSlide, 'id'>) }))
+          .sort((a, b) => a.slideIndex - b.slideIndex);
+        onSlides(list);
+      },
+      handleErr(OperationType.LIST, `teachings/${teachingId}/slides`)
+    )
+  );
+
+  unsubs.push(
+    onSnapshot(
+      collection(db, 'teachings', teachingId, 'strokes'),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<TeachingStroke, 'id'>) }))
+          .sort((a, b) => a.createdAtMs - b.createdAtMs);
+        onStrokes(list);
+      },
+      handleErr(OperationType.LIST, `teachings/${teachingId}/strokes`)
+    )
+  );
+
+  if (isHost) {
+    unsubs.push(
+      onSnapshot(
+        collection(db, 'teachings', teachingId, 'participants'),
+        (snap) => {
+          const list = snap.docs
+            .map((d) => ({ id: d.id, ...(d.data() as Omit<TeachingParticipant, 'id'>) }))
+            .sort((a, b) => a.memberName.localeCompare(b.memberName, 'es'));
+          onParticipants(list);
+        },
+        () => {
+          onParticipants([]);
+        }
+      )
+    );
+  } else {
+    onParticipants([]);
+  }
+
+  return () => {
+    for (const u of unsubs) u();
+  };
+}
+
+export async function saveTeachingDeck(params: {
+  teachingId?: string;
+  host: LeaderProfile;
+  title: string;
+  fileName: string;
+  fileType: TeachingFileType;
+  slides: ParsedTeachingSlide[];
+  status?: TeachingStatus;
+  allowDiscipleDraw?: boolean;
+}): Promise<string> {
+  const {
+    host,
+    fileType,
+    slides,
+    status = 'Preparada',
+    allowDiscipleDraw = false,
+  } = params;
+
+  const teachingId =
+    params.teachingId && VALIDATION_LIMITS.ID_REGEX.test(params.teachingId)
+      ? params.teachingId
+      : doc(collection(db, 'teachings')).id;
+  const teachingRef = doc(db, 'teachings', teachingId);
+  const path = `teachings/${teachingId}`;
+
+  const cleanTitle = clampString(
+    params.title || 'Enseñanza del Día',
+    VALIDATION_LIMITS.TEACHING_TITLE_MAX
+  );
+  if (cleanTitle.length < VALIDATION_LIMITS.TEACHING_TITLE_MIN) {
+    throw new Error('Ingresa un título para la enseñanza (mínimo 2 caracteres).');
+  }
+  const cleanFileName = clampString(params.fileName, VALIDATION_LIMITS.TEACHING_FILE_NAME_MAX);
+  const boundedSlides = slides.slice(0, VALIDATION_LIMITS.TEACHING_MAX_SLIDES);
+  const effectiveSlides: ParsedTeachingSlide[] =
+    boundedSlides.length > 0
+      ? boundedSlides
+      : [{ slideIndex: 0, title: cleanTitle, bodyText: '', imageDataUrl: '' }];
+
+  try {
+    const existingSnap = await getDoc(teachingRef);
+    const existingData = existingSnap.exists()
+      ? (existingSnap.data() as Omit<TeachingSession, 'id'>)
+      : null;
+
+    if (existingData && existingData.hostUid !== host.uid) {
+      throw new Error('Solo el discipulador anfitrión puede modificar esta enseñanza.');
+    }
+
+    // Write session doc + first slide chunk together so existsAfter(teachingRef) passes on batch 1
+    const SLIDE_CHUNK = 8;
+    const firstSlice = effectiveSlides.slice(0, SLIDE_CHUNK);
+    const firstBatch = writeBatch(db);
+
+    if (existingData) {
+      firstBatch.update(teachingRef, {
+        hostName: clampString(host.displayName, VALIDATION_LIMITS.DISPLAY_NAME_MAX),
+        hostLevel: host.leadershipLevel,
+        branch: clampString(host.branch, VALIDATION_LIMITS.BRANCH_MAX),
+        title: cleanTitle,
+        fileName: cleanFileName,
+        fileType,
+        status: existingData.status === 'En Vivo' ? 'En Vivo' : status,
+        currentSlideIndex: 0,
+        totalSlides: effectiveSlides.length,
+        allowDiscipleDraw,
+        pointerVisible: false,
+        pointerX: 0.5,
+        pointerY: 0.5,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      firstBatch.set(teachingRef, {
+        hostUid: host.uid,
+        hostName: clampString(host.displayName, VALIDATION_LIMITS.DISPLAY_NAME_MAX),
+        hostLevel: host.leadershipLevel,
+        branch: clampString(host.branch, VALIDATION_LIMITS.BRANCH_MAX),
+        title: cleanTitle,
+        fileName: cleanFileName,
+        fileType,
+        status,
+        currentSlideIndex: 0,
+        totalSlides: effectiveSlides.length,
+        allowDiscipleDraw,
+        pointerVisible: false,
+        pointerX: 0.5,
+        pointerY: 0.5,
+        startedAtMs: status === 'En Vivo' ? Date.now() : 0,
+        notifiedCount: 0,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    for (const s of firstSlice) {
+      const slideDocId = `slide_${String(s.slideIndex).padStart(3, '0')}`;
+      firstBatch.set(doc(db, 'teachings', teachingId, 'slides', slideDocId), {
+        teachingId,
+        hostUid: host.uid,
+        slideIndex: s.slideIndex,
+        title: clampString(s.title, VALIDATION_LIMITS.TEACHING_TITLE_MAX),
+        bodyText: clampString(s.bodyText, VALIDATION_LIMITS.TEACHING_SLIDE_BODY_MAX),
+        imageDataUrl: s.imageDataUrl,
+        createdAt: serverTimestamp(),
+      });
+    }
+    await firstBatch.commit();
+
+    // Write remaining slides in bounded payload chunks
+    for (let i = SLIDE_CHUNK; i < effectiveSlides.length; i += SLIDE_CHUNK) {
+      const slice = effectiveSlides.slice(i, i + SLIDE_CHUNK);
+      const batch = writeBatch(db);
+      for (const s of slice) {
+        const slideDocId = `slide_${String(s.slideIndex).padStart(3, '0')}`;
+        batch.set(doc(db, 'teachings', teachingId, 'slides', slideDocId), {
+          teachingId,
+          hostUid: host.uid,
+          slideIndex: s.slideIndex,
+          title: clampString(s.title, VALIDATION_LIMITS.TEACHING_TITLE_MAX),
+          bodyText: clampString(s.bodyText, VALIDATION_LIMITS.TEACHING_SLIDE_BODY_MAX),
+          imageDataUrl: s.imageDataUrl,
+          createdAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    }
+
+    // Remove leftover slides if replacing a larger deck with a smaller one
+    if (existingData) {
+      const oldSlidesSnap = await getDocs(collection(db, 'teachings', teachingId, 'slides'));
+      const extraDocs = oldSlidesSnap.docs.filter((d) => {
+        const idx = Number((d.data() as { slideIndex?: number }).slideIndex ?? -1);
+        return idx >= effectiveSlides.length;
+      });
+      if (extraDocs.length > 0) {
+        const delBatch = writeBatch(db);
+        for (const d of extraDocs) delBatch.delete(d.ref);
+        await delBatch.commit();
+      }
+    }
+
+    return teachingId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function startTeachingAndNotifyDownline(params: {
+  teachingId?: string;
+  host: LeaderProfile;
+  title: string;
+  fileName: string;
+  fileType: TeachingFileType;
+  slides: ParsedTeachingSlide[];
+  downlineMembers: NetworkMember[];
+  monthKey: string;
+  allowDiscipleDraw?: boolean;
+}): Promise<{ teachingId: string; notifiedCount: number }> {
+  const {
+    host,
+    fileName,
+    fileType,
+    slides,
+    downlineMembers,
+    monthKey,
+    allowDiscipleDraw = false,
+  } = params;
+
+  const cleanTitle = clampString(
+    params.title || 'Enseñanza del Día',
+    VALIDATION_LIMITS.TEACHING_TITLE_MAX
+  );
+
+  // Deduplicate linked downline disciples (members below the discipler's line)
+  const seenUids = new Set<string>();
+  const linkedRecipients = downlineMembers.filter((m) => {
+    if (!m.linkedUid || !VALIDATION_LIMITS.ID_REGEX.test(m.linkedUid)) return false;
+    if (m.linkedUid === host.uid || seenUids.has(m.linkedUid)) return false;
+    seenUids.add(m.linkedUid);
+    return true;
+  });
+
+  // Step 1: Ensure session & slides exist in Firestore
+  const resolvedId = await saveTeachingDeck({
+    teachingId: params.teachingId,
+    host,
+    title: cleanTitle,
+    fileName,
+    fileType,
+    slides,
+    status: 'En Vivo',
+    allowDiscipleDraw,
+  });
+
+  const teachingRef = doc(db, 'teachings', resolvedId);
+  const path = `teachings/${resolvedId}`;
+
+  try {
+    // Update session live state
+    await updateDoc(teachingRef, {
+      status: 'En Vivo',
+      startedAtMs: Date.now(),
+      notifiedCount: linkedRecipients.length,
+      updatedAt: serverTimestamp(),
+    });
+
+    // Step 2: Grant participant access & send teaching_invite notification to every linked downline member
+    if (linkedRecipients.length > 0) {
+      const hostName = clampString(host.displayName, VALIDATION_LIMITS.DISPLAY_NAME_MAX);
+      const notifTitle = clampString(
+        `Enseñanza en Vivo: ${cleanTitle}`,
+        VALIDATION_LIMITS.NOTIFICATION_TITLE_MAX
+      );
+      const notifMessage = clampString(
+        `${hostName} (${formatLeadershipLevelLabel(host.leadershipLevel)}) inició la enseñanza "${cleanTitle}". Presiona "Unirse a la enseñanza" para seguir la presentación y la pizarra compartida en tiempo real.`,
+        VALIDATION_LIMITS.NOTIFICATION_MESSAGE_MAX
+      );
+
+      const CHUNK = 200; // 2 writes per recipient -> max 400 writes per batch
+      for (let i = 0; i < linkedRecipients.length; i += CHUNK) {
+        const slice = linkedRecipients.slice(i, i + CHUNK);
+        const batch = writeBatch(db);
+        for (const m of slice) {
+          const recipientUid = m.linkedUid!;
+          const participantRef = doc(db, 'teachings', resolvedId, 'participants', recipientUid);
+          batch.set(participantRef, {
+            teachingId: resolvedId,
+            hostUid: host.uid,
+            participantUid: recipientUid,
+            memberId: m.id,
+            memberName: clampString(m.fullName, VALIDATION_LIMITS.DISPLAY_NAME_MAX),
+            lineName: clampString(m.lineName, VALIDATION_LIMITS.LINE_NAME_MAX),
+            joinedAt: serverTimestamp(),
+          });
+
+          const notifRef = doc(collection(db, 'notifications'));
+          batch.set(notifRef, {
+            type: 'teaching_invite',
+            senderUid: host.uid,
+            senderName: hostName,
+            senderLevel: host.leadershipLevel,
+            recipientUid,
+            recipientMemberId: m.id,
+            lineName: clampString(m.lineName, VALIDATION_LIMITS.LINE_NAME_MAX),
+            title: notifTitle,
+            message: notifMessage,
+            monthKey,
+            achievedLevel: '',
+            monthlyPoints: 0,
+            read: false,
+            teachingId: resolvedId,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+      }
+    }
+
+    return {
+      teachingId: resolvedId,
+      notifiedCount: linkedRecipients.length,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function updateTeachingLiveState(
+  teachingId: string,
+  patch: Partial<{
+    title: string;
+    status: TeachingStatus;
+    currentSlideIndex: number;
+    allowDiscipleDraw: boolean;
+    pointerVisible: boolean;
+    pointerX: number;
+    pointerY: number;
+  }>
+): Promise<void> {
+  const path = `teachings/${teachingId}`;
+  const cleanPatch: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+  if (patch.title !== undefined) {
+    cleanPatch.title = clampString(patch.title, VALIDATION_LIMITS.TEACHING_TITLE_MAX);
+  }
+  if (patch.status !== undefined) cleanPatch.status = patch.status;
+  if (patch.currentSlideIndex !== undefined) {
+    cleanPatch.currentSlideIndex = Math.max(0, Math.round(patch.currentSlideIndex));
+  }
+  if (patch.allowDiscipleDraw !== undefined) {
+    cleanPatch.allowDiscipleDraw = patch.allowDiscipleDraw;
+  }
+  if (patch.pointerVisible !== undefined) cleanPatch.pointerVisible = patch.pointerVisible;
+  if (patch.pointerX !== undefined) {
+    cleanPatch.pointerX = Math.max(0, Math.min(1, patch.pointerX));
+  }
+  if (patch.pointerY !== undefined) {
+    cleanPatch.pointerY = Math.max(0, Math.min(1, patch.pointerY));
+  }
+
+  try {
+    await updateDoc(doc(db, 'teachings', teachingId), cleanPatch);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function markTeachingParticipantJoined(
+  teachingId: string,
+  uid: string
+): Promise<void> {
+  try {
+    const ref = doc(db, 'teachings', teachingId, 'participants', uid);
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, { joinedAt: serverTimestamp() });
+    }
+  } catch {
+    // Non-critical if upline follower joins without explicit participant record
+  }
+}
+
+export async function addTeachingStroke(params: {
+  teachingId: string;
+  slideIndex: number;
+  authorUid: string;
+  authorName: string;
+  tool: PersistedStrokeTool;
+  color: string;
+  width: number;
+  pointsEncoded: string;
+  text: string;
+}): Promise<string> {
+  const path = `teachings/${params.teachingId}/strokes`;
+  try {
+    const ref = await addDoc(collection(db, 'teachings', params.teachingId, 'strokes'), {
+      teachingId: params.teachingId,
+      slideIndex: Math.max(0, Math.round(params.slideIndex)),
+      authorUid: params.authorUid,
+      authorName: clampString(params.authorName, VALIDATION_LIMITS.DISPLAY_NAME_MAX),
+      tool: params.tool,
+      color: /^#[0-9A-Fa-f]{6}$/.test(params.color) ? params.color : '#0B1136',
+      width: Math.max(1, Math.min(24, Number(params.width) || 3)),
+      pointsEncoded: params.pointsEncoded.slice(0, VALIDATION_LIMITS.TEACHING_STROKE_POINTS_MAX),
+      text: clampString(params.text, VALIDATION_LIMITS.TEACHING_TEXT_MAX),
+      createdAtMs: Date.now(),
+      createdAt: serverTimestamp(),
+    });
+    return ref.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function deleteTeachingStroke(
+  teachingId: string,
+  strokeId: string
+): Promise<void> {
+  const path = `teachings/${teachingId}/strokes/${strokeId}`;
+  try {
+    await deleteDoc(doc(db, 'teachings', teachingId, 'strokes', strokeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function clearTeachingSlideStrokes(
+  teachingId: string,
+  strokeIds: string[]
+): Promise<void> {
+  if (strokeIds.length === 0) return;
+  const path = `teachings/${teachingId}/strokes`;
+  try {
+    const CHUNK = 400;
+    for (let i = 0; i < strokeIds.length; i += CHUNK) {
+      const slice = strokeIds.slice(i, i + CHUNK);
+      const batch = writeBatch(db);
+      for (const sid of slice) {
+        batch.delete(doc(db, 'teachings', teachingId, 'strokes', sid));
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// ==========================================
+// Devocional Virtual (Seminario Web / Foro y Espectadores)
+// ==========================================
+
+export interface DevotionalCandidateParticipant {
+  uid: string;
+  memberId: string; // network member id or branch id for Filial Pastor
+  name: string;
+  level: LeadershipLevel;
+  lineName: string;
+  isFilialPastor?: boolean;
+}
+
+export function subscribeToPublicLiveDevotionals(
+  onData: (devotionals: VirtualDevotional[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const path = 'devotionals';
+  return onSnapshot(
+    query(collection(db, path), where('status', '==', 'En Vivo'), limit(3)),
+    (snapshot) => {
+      const list = snapshot.docs
+        .map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<VirtualDevotional, 'id'>),
+        }))
+        .sort((a, b) => (b.startedAtMs || 0) - (a.startedAtMs || 0));
+      onData(list);
+    },
+    (error) => {
+      onData([]);
+      if (onError) {
+        onError(error instanceof Error ? error : new Error(String(error)));
+      }
+    }
+  );
+}
+
+export function subscribeToVisibleDevotionals(params: {
+  uid: string;
+  onData: (devotionals: VirtualDevotional[]) => void;
+  onError: (err: Error) => void;
+}): () => void {
+  const { uid, onData, onError } = params;
+  const liveMap = new Map<string, VirtualDevotional>();
+  const ownMap = new Map<string, VirtualDevotional>();
+  const panelMap = new Map<string, VirtualDevotional>();
+
+  const emitMerged = () => {
+    const merged = new Map<string, VirtualDevotional>();
+    for (const [id, item] of panelMap.entries()) merged.set(id, item);
+    for (const [id, item] of ownMap.entries()) merged.set(id, item);
+    for (const [id, item] of liveMap.entries()) merged.set(id, item);
+
+    const list = Array.from(merged.values()).sort((a, b) => {
+      const aLive = a.status === 'En Vivo' ? 1 : 0;
+      const bLive = b.status === 'En Vivo' ? 1 : 0;
+      if (aLive !== bLive) return bLive - aLive;
+      const aTs = a.startedAtMs || a.updatedAt?.seconds * 1000 || 0;
+      const bTs = b.startedAtMs || b.updatedAt?.seconds * 1000 || 0;
+      return bTs - aTs;
+    });
+    onData(list);
+  };
+
+  const handleErr = (error: unknown) => {
+    try {
+      handleFirestoreError(error, OperationType.LIST, 'devotionals');
+    } catch (wrapped) {
+      onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+    }
+  };
+
+  const unsubs: Array<() => void> = [];
+
+  unsubs.push(
+    onSnapshot(
+      query(collection(db, 'devotionals'), where('status', '==', 'En Vivo'), limit(5)),
+      (snapshot) => {
+        liveMap.clear();
+        for (const d of snapshot.docs) {
+          liveMap.set(d.id, { id: d.id, ...(d.data() as Omit<VirtualDevotional, 'id'>) });
+        }
+        emitMerged();
+      },
+      handleErr
+    )
+  );
+
+  unsubs.push(
+    onSnapshot(
+      query(collection(db, 'devotionals'), where('hostUid', '==', uid), limit(10)),
+      (snapshot) => {
+        ownMap.clear();
+        for (const d of snapshot.docs) {
+          ownMap.set(d.id, { id: d.id, ...(d.data() as Omit<VirtualDevotional, 'id'>) });
+        }
+        emitMerged();
+      },
+      handleErr
+    )
+  );
+
+  unsubs.push(
+    onSnapshot(
+      query(collection(db, 'devotionals'), where('panelistUids', 'array-contains', uid), limit(10)),
+      (snapshot) => {
+        panelMap.clear();
+        for (const d of snapshot.docs) {
+          panelMap.set(d.id, { id: d.id, ...(d.data() as Omit<VirtualDevotional, 'id'>) });
+        }
+        emitMerged();
+      },
+      handleErr
+    )
+  );
+
+  return () => {
+    for (const u of unsubs) u();
+  };
+}
+
+export function subscribeToDevotionalRoom(params: {
+  devotionalId: string;
+  onDevotional: (devotional: VirtualDevotional | null) => void;
+  onPanelists: (panelists: DevotionalPanelist[]) => void;
+  onPresence: (presence: DevotionalPresence[]) => void;
+  onMessages: (messages: DevotionalMessage[]) => void;
+  onError?: (err: Error) => void;
+}): () => void {
+  const { devotionalId, onDevotional, onPanelists, onPresence, onMessages, onError } = params;
+
+  const notifyErr = (err: unknown) => {
+    if (onError) {
+      onError(err instanceof Error ? err : new Error(String(err)));
+    }
+  };
+
+  const unsubs: Array<() => void> = [];
+
+  unsubs.push(
+    onSnapshot(
+      doc(db, 'devotionals', devotionalId),
+      (snap) => {
+        if (!snap.exists()) {
+          onDevotional(null);
+        } else {
+          onDevotional({
+            id: snap.id,
+            ...(snap.data() as Omit<VirtualDevotional, 'id'>),
+          });
+        }
+      },
+      notifyErr
+    )
+  );
+
+  unsubs.push(
+    onSnapshot(
+      query(collection(db, 'devotionals', devotionalId, 'panelists'), limit(30)),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<DevotionalPanelist, 'id'>),
+          }))
+          .sort((a, b) => {
+            if (a.role !== b.role) return a.role === 'host' ? -1 : 1;
+            return a.name.localeCompare(b.name, 'es');
+          });
+        onPanelists(list);
+      },
+      () => onPanelists([])
+    )
+  );
+
+  unsubs.push(
+    onSnapshot(
+      query(collection(db, 'devotionals', devotionalId, 'presence'), limit(250)),
+      (snap) => {
+        const list = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<DevotionalPresence, 'id'>),
+        }));
+        onPresence(list);
+      },
+      () => onPresence([])
+    )
+  );
+
+  unsubs.push(
+    onSnapshot(
+      query(
+        collection(db, 'devotionals', devotionalId, 'messages'),
+        orderBy('createdAtMs', 'desc'),
+        limit(80)
+      ),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<DevotionalMessage, 'id'>),
+          }))
+          .sort((a, b) => a.createdAtMs - b.createdAtMs);
+        onMessages(list);
+      },
+      () => onMessages([])
+    )
+  );
+
+  return () => {
+    for (const u of unsubs) u();
+  };
+}
+
+export async function createAndStartVirtualDevotional(params: {
+  host: LeaderProfile;
+  title: string;
+  topic: string;
+  participants: DevotionalCandidateParticipant[];
+  qualificationRefType: DevotionalQualificationRefType;
+  qualificationRefId: string;
+  allowPanelistSwap?: boolean;
+  allowViewerChat?: boolean;
+  stageMode?: DevotionalStageMode;
+  monthKey: string;
+}): Promise<string> {
+  const {
+    host,
+    participants,
+    qualificationRefType,
+    qualificationRefId,
+    allowPanelistSwap = true,
+    allowViewerChat = true,
+    stageMode = 'spotlight',
+    monthKey,
+  } = params;
+
+  const cleanTitle = clampString(
+    params.title || 'Devocional Virtual DDL',
+    VALIDATION_LIMITS.DEVOTIONAL_TITLE_MAX
+  );
+  if (cleanTitle.length < VALIDATION_LIMITS.DEVOTIONAL_TITLE_MIN) {
+    throw new Error('Ingresa un título para el Devocional Virtual.');
+  }
+  const cleanTopic = clampString(params.topic, VALIDATION_LIMITS.DEVOTIONAL_TOPIC_MAX);
+  const hostName = clampString(host.displayName, VALIDATION_LIMITS.DISPLAY_NAME_MAX);
+  const hostBranch = clampString(host.branch, VALIDATION_LIMITS.BRANCH_MAX);
+
+  const seenUids = new Set<string>();
+  const uniquePanelists = participants
+    .filter((p) => {
+      if (!p.uid || !VALIDATION_LIMITS.ID_REGEX.test(p.uid)) return false;
+      if (p.uid === host.uid || seenUids.has(p.uid)) return false;
+      seenUids.add(p.uid);
+      return true;
+    })
+    .slice(0, VALIDATION_LIMITS.DEVOTIONAL_MAX_PANELISTS);
+
+  const devotionalRef = doc(collection(db, 'devotionals'));
+  const devotionalId = devotionalRef.id;
+  const path = `devotionals/${devotionalId}`;
+
+  const hostLevelNormalized: VirtualDevotional['hostLevel'] =
+    host.leadershipLevel === 'Pastor' || host.leadershipLevel === 'Pastor de Filial'
+      ? host.leadershipLevel
+      : 'Líder Pastoral';
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(devotionalRef, {
+      hostUid: host.uid,
+      hostName,
+      hostLevel: hostLevelNormalized,
+      branch: hostBranch,
+      title: cleanTitle,
+      topic: cleanTopic,
+      status: 'En Vivo',
+      stageMode,
+      activeStageUid: host.uid,
+      panelistUids: uniquePanelists.map((p) => p.uid),
+      allowPanelistSwap,
+      allowViewerChat,
+      qualificationRefType,
+      qualificationRefId: clampString(qualificationRefId, 140),
+      startedAtMs: Date.now(),
+      endedAtMs: 0,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    // Host panelist entry
+    batch.set(doc(db, 'devotionals', devotionalId, 'panelists', host.uid), {
+      devotionalId,
+      hostUid: host.uid,
+      uid: host.uid,
+      name: hostName,
+      level: host.leadershipLevel,
+      role: 'host',
+      sessionId: '',
+      cameraOn: false,
+      micOn: false,
+      screenSharing: false,
+      updatedAt: serverTimestamp(),
+    });
+
+    const notifTitle = clampString(
+      `Devocional Virtual en Vivo: ${cleanTitle}`,
+      VALIDATION_LIMITS.NOTIFICATION_TITLE_MAX
+    );
+    const notifMessage = clampString(
+      `${hostName} (${formatLeadershipLevelLabel(host.leadershipLevel)}) te seleccionó como panelista del Devocional Virtual "${cleanTitle}". Ingresa desde "Devocional Virtual" para participar en el foro e intercambiar pantalla.`,
+      VALIDATION_LIMITS.NOTIFICATION_MESSAGE_MAX
+    );
+
+    for (const p of uniquePanelists) {
+      batch.set(doc(db, 'devotionals', devotionalId, 'panelists', p.uid), {
+        devotionalId,
+        hostUid: host.uid,
+        uid: p.uid,
+        name: clampString(p.name, VALIDATION_LIMITS.DISPLAY_NAME_MAX),
+        level: p.level,
+        role: 'panelist',
+        sessionId: '',
+        cameraOn: false,
+        micOn: false,
+        screenSharing: false,
+        updatedAt: serverTimestamp(),
+      });
+
+      if (p.memberId && VALIDATION_LIMITS.ID_REGEX.test(p.memberId)) {
+        const notifRef = doc(collection(db, 'notifications'));
+        batch.set(notifRef, {
+          type: 'devotional_invite',
+          senderUid: host.uid,
+          senderName: hostName,
+          senderLevel: host.leadershipLevel,
+          recipientUid: p.uid,
+          recipientMemberId: p.memberId,
+          lineName: clampString(p.lineName || 'Panelistas', VALIDATION_LIMITS.LINE_NAME_MAX),
+          title: notifTitle,
+          message: notifMessage,
+          monthKey,
+          achievedLevel: '',
+          monthlyPoints: 0,
+          read: false,
+          devotionalId,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+
+    await batch.commit();
+    return devotionalId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateDevotionalPanelists(params: {
+  devotional: VirtualDevotional;
+  host: LeaderProfile;
+  nextParticipants: DevotionalCandidateParticipant[];
+  monthKey: string;
+}): Promise<void> {
+  const { devotional, host, nextParticipants, monthKey } = params;
+  const path = `devotionals/${devotional.id}`;
+  const seen = new Set<string>();
+  const cleanNext = nextParticipants
+    .filter((p) => {
+      if (!p.uid || !VALIDATION_LIMITS.ID_REGEX.test(p.uid)) return false;
+      if (p.uid === host.uid || seen.has(p.uid)) return false;
+      seen.add(p.uid);
+      return true;
+    })
+    .slice(0, VALIDATION_LIMITS.DEVOTIONAL_MAX_PANELISTS);
+
+  const prevSet = new Set(devotional.panelistUids);
+  const nextSet = new Set(cleanNext.map((p) => p.uid));
+  const added = cleanNext.filter((p) => !prevSet.has(p.uid));
+  const removedUids = devotional.panelistUids.filter((u) => !nextSet.has(u));
+
+  const nextActiveStage =
+    devotional.activeStageUid === host.uid || nextSet.has(devotional.activeStageUid)
+      ? devotional.activeStageUid
+      : host.uid;
+
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'devotionals', devotional.id), {
+      panelistUids: cleanNext.map((p) => p.uid),
+      activeStageUid: nextActiveStage,
+      updatedAt: serverTimestamp(),
+    });
+
+    const hostName = clampString(host.displayName, VALIDATION_LIMITS.DISPLAY_NAME_MAX);
+    const notifTitle = clampString(
+      `Devocional Virtual en Vivo: ${devotional.title}`,
+      VALIDATION_LIMITS.NOTIFICATION_TITLE_MAX
+    );
+    const notifMessage = clampString(
+      `${hostName} te agregó como panelista al Devocional Virtual "${devotional.title}".`,
+      VALIDATION_LIMITS.NOTIFICATION_MESSAGE_MAX
+    );
+
+    for (const p of added) {
+      batch.set(doc(db, 'devotionals', devotional.id, 'panelists', p.uid), {
+        devotionalId: devotional.id,
+        hostUid: host.uid,
+        uid: p.uid,
+        name: clampString(p.name, VALIDATION_LIMITS.DISPLAY_NAME_MAX),
+        level: p.level,
+        role: 'panelist',
+        sessionId: '',
+        cameraOn: false,
+        micOn: false,
+        screenSharing: false,
+        updatedAt: serverTimestamp(),
+      });
+      if (p.memberId && VALIDATION_LIMITS.ID_REGEX.test(p.memberId)) {
+        batch.set(doc(collection(db, 'notifications')), {
+          type: 'devotional_invite',
+          senderUid: host.uid,
+          senderName: hostName,
+          senderLevel: host.leadershipLevel,
+          recipientUid: p.uid,
+          recipientMemberId: p.memberId,
+          lineName: clampString(p.lineName || 'Panelistas', VALIDATION_LIMITS.LINE_NAME_MAX),
+          title: notifTitle,
+          message: notifMessage,
+          monthKey,
+          achievedLevel: '',
+          monthlyPoints: 0,
+          read: false,
+          devotionalId: devotional.id,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+
+    for (const rUid of removedUids) {
+      batch.delete(doc(db, 'devotionals', devotional.id, 'panelists', rUid));
+    }
+
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function swapDevotionalStage(params: {
+  devotionalId: string;
+  activeStageUid: string;
+  stageMode?: DevotionalStageMode;
+}): Promise<void> {
+  const path = `devotionals/${params.devotionalId}`;
+  const patch: Record<string, unknown> = {
+    activeStageUid: params.activeStageUid,
+    updatedAt: serverTimestamp(),
+  };
+  if (params.stageMode) {
+    patch.stageMode = params.stageMode;
+  }
+  try {
+    await updateDoc(doc(db, 'devotionals', params.devotionalId), patch);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateDevotionalRoomSettings(params: {
+  devotionalId: string;
+  stageMode?: DevotionalStageMode;
+  allowPanelistSwap?: boolean;
+  allowViewerChat?: boolean;
+}): Promise<void> {
+  const path = `devotionals/${params.devotionalId}`;
+  const patch: Record<string, unknown> = { updatedAt: serverTimestamp() };
+  if (params.stageMode !== undefined) patch.stageMode = params.stageMode;
+  if (params.allowPanelistSwap !== undefined) patch.allowPanelistSwap = params.allowPanelistSwap;
+  if (params.allowViewerChat !== undefined) patch.allowViewerChat = params.allowViewerChat;
+  try {
+    await updateDoc(doc(db, 'devotionals', params.devotionalId), patch);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateDevotionalPanelistMedia(params: {
+  devotionalId: string;
+  uid: string;
+  sessionId: string;
+  cameraOn: boolean;
+  micOn: boolean;
+  screenSharing: boolean;
+}): Promise<void> {
+  const path = `devotionals/${params.devotionalId}/panelists/${params.uid}`;
+  try {
+    await updateDoc(doc(db, 'devotionals', params.devotionalId, 'panelists', params.uid), {
+      sessionId: params.sessionId.slice(0, 64),
+      cameraOn: Boolean(params.cameraOn),
+      micOn: Boolean(params.micOn),
+      screenSharing: Boolean(params.screenSharing),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-critical if devotional ended concurrently
+  }
+}
+
+export async function endVirtualDevotional(devotionalId: string): Promise<void> {
+  const path = `devotionals/${devotionalId}`;
+  try {
+    await updateDoc(doc(db, 'devotionals', devotionalId), {
+      status: 'Finalizado',
+      endedAtMs: Date.now(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function upsertDevotionalPresence(params: {
+  devotionalId: string;
+  sessionId: string;
+  uid: string;
+  role: 'host' | 'panelist' | 'viewer';
+  displayName: string;
+  active: boolean;
+}): Promise<void> {
+  const ref = doc(db, 'devotionals', params.devotionalId, 'presence', params.sessionId);
+  const cleanName = clampString(
+    params.displayName || 'Invitado',
+    VALIDATION_LIMITS.DEVOTIONAL_DISPLAY_NAME_MAX
+  );
+  const safeName =
+    cleanName.length >= VALIDATION_LIMITS.DEVOTIONAL_DISPLAY_NAME_MIN ? cleanName : 'Invitado';
+
+  try {
+    if (!params.active) {
+      if (params.uid) {
+        await deleteDoc(ref);
+      } else {
+        await setDoc(
+          ref,
+          {
+            devotionalId: params.devotionalId,
+            sessionId: params.sessionId,
+            uid: '',
+            role: 'viewer',
+            displayName: safeName,
+            lastSeenMs: 0,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: false }
+        );
+      }
+      return;
+    }
+
+    await setDoc(ref, {
+      devotionalId: params.devotionalId,
+      sessionId: params.sessionId,
+      uid: params.role === 'viewer' && !params.uid ? '' : params.uid,
+      role: params.role,
+      displayName: safeName,
+      lastSeenMs: Date.now(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Presence heartbeat fails silently if session just ended
+  }
+}
+
+export async function sendDevotionalMessageOrEmoji(params: {
+  devotionalId: string;
+  kind: 'chat' | 'emoji';
+  emoji?: string;
+  text?: string;
+  senderRole: 'host' | 'panelist' | 'viewer';
+  senderName: string;
+  senderSessionId: string;
+}): Promise<void> {
+  const path = `devotionals/${params.devotionalId}/messages`;
+  const rawEmoji = params.emoji || '';
+  const validEmoji = (RELIGIOUS_EMOJIS as readonly string[]).includes(rawEmoji) ? rawEmoji : '';
+  const cleanText = clampString(params.text, VALIDATION_LIMITS.DEVOTIONAL_MESSAGE_MAX);
+  const rawName = clampString(params.senderName, VALIDATION_LIMITS.DEVOTIONAL_DISPLAY_NAME_MAX);
+  const safeName =
+    rawName.length >= VALIDATION_LIMITS.DEVOTIONAL_DISPLAY_NAME_MIN ? rawName : 'Invitado';
+
+  if (params.kind === 'emoji' && !validEmoji) {
+    throw new Error('Selecciona un emoji religioso válido.');
+  }
+  if (params.kind === 'chat' && cleanText.length === 0) {
+    throw new Error('Escribe un mensaje corto antes de enviar.');
+  }
+
+  try {
+    await addDoc(collection(db, 'devotionals', params.devotionalId, 'messages'), {
+      devotionalId: params.devotionalId,
+      kind: params.kind,
+      emoji: validEmoji,
+      text: params.kind === 'chat' ? cleanText : '',
+      senderRole: params.senderRole,
+      senderName: safeName,
+      senderSessionId: params.senderSessionId,
+      createdAtMs: Date.now(),
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function sendDevotionalSignal(params: {
+  devotionalId: string;
+  fromSessionId: string;
+  toSessionId: string;
+  fromUid: string;
+  fromRole: 'host' | 'panelist' | 'viewer';
+  kind: 'offer' | 'answer' | 'ice';
+  payload: string;
+}): Promise<void> {
+  if (params.payload.length > 16000) return;
+  try {
+    await addDoc(collection(db, 'devotionals', params.devotionalId, 'signals'), {
+      devotionalId: params.devotionalId,
+      fromSessionId: params.fromSessionId,
+      toSessionId: params.toSessionId,
+      fromUid: params.fromRole === 'viewer' && !params.fromUid ? '' : params.fromUid,
+      fromRole: params.fromRole,
+      kind: params.kind,
+      payload: params.payload,
+      createdAtMs: Date.now(),
+      createdAt: serverTimestamp(),
+    });
+  } catch {
+    // Ephemeral signaling fails silently if devotional ended
+  }
+}
+
+export function subscribeToIncomingDevotionalSignals(params: {
+  devotionalId: string;
+  mySessionId: string;
+  onSignal: (signal: DevotionalSignal) => void;
+}): () => void {
+  const q = query(
+    collection(db, 'devotionals', params.devotionalId, 'signals'),
+    where('toSessionId', '==', params.mySessionId),
+    limit(100)
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      for (const change of snapshot.docChanges()) {
+        if (change.type === 'added') {
+          params.onSignal({
+            id: change.doc.id,
+            ...(change.doc.data() as Omit<DevotionalSignal, 'id'>),
+          });
+        }
+      }
+    },
+    () => {
+      // Ignore if devotional closed
+    }
+  );
+}
+
+export async function deleteDevotionalSignal(
+  devotionalId: string,
+  signalId: string
+): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'devotionals', devotionalId, 'signals', signalId));
+  } catch {
+    // Viewers cannot delete signals; host/panelists clean up consumed signals
+  }
+}
+
+
 

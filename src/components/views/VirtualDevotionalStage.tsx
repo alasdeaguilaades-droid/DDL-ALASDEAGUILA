@@ -1,0 +1,1135 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  ArrowLeftRight,
+  Columns2,
+  LayoutGrid,
+  Mic,
+  MicOff,
+  MonitorOff,
+  MonitorUp,
+  Radio,
+  Send,
+  Settings2,
+  ShieldCheck,
+  Users,
+  Video,
+  VideoOff,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import {
+  sendDevotionalMessageOrEmoji,
+  subscribeToDevotionalRoom,
+  swapDevotionalStage,
+  updateDevotionalRoomSettings,
+  upsertDevotionalPresence,
+} from '../../firebase/ddlService';
+import { useDevotionalWebRTC } from '../../hooks/useDevotionalWebRTC';
+import {
+  DevotionalMessage,
+  DevotionalPanelist,
+  DevotionalPresence,
+  formatLeadershipLevelLabel,
+  RELIGIOUS_EMOJIS,
+  VALIDATION_LIMITS,
+  VirtualDevotional,
+} from '../../types/ddl';
+
+interface VirtualDevotionalStageProps {
+  devotionalId: string;
+  initialDevotional?: VirtualDevotional | null;
+  mode: 'host' | 'panelist' | 'viewer';
+  viewerUid: string;
+  initialDisplayName: string;
+  onExit: () => void;
+  onEndDevotional?: () => Promise<void>;
+  onOpenManagePanelists?: () => void;
+}
+
+function getOrCreateTabSessionId(prefix: string): string {
+  const key = `ddl_devotional_session_${prefix}`;
+  try {
+    const existing = window.sessionStorage.getItem(key);
+    if (existing && /^[a-zA-Z0-9_-]{8,64}$/.test(existing)) {
+      return existing;
+    }
+    const raw =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().replace(/-/g, '')
+        : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`;
+    const next = `${prefix}_${raw}`.slice(0, 48);
+    window.sessionStorage.setItem(key, next);
+    return next;
+  } catch {
+    return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  }
+}
+
+interface VideoTilePlayerProps {
+  stream: MediaStream | null;
+  muted: boolean;
+  speakerMuted: boolean;
+  hasActiveVideo: boolean;
+  name: string;
+  subtitle: string;
+  role: 'host' | 'panelist';
+  micOn: boolean;
+  screenSharing: boolean;
+  isOnStage: boolean;
+  canSwap: boolean;
+  large?: boolean;
+  onSwapToStage: () => void;
+}
+
+const VideoTilePlayer: React.FC<VideoTilePlayerProps> = ({
+  stream,
+  muted,
+  speakerMuted,
+  hasActiveVideo,
+  name,
+  subtitle,
+  role,
+  micOn,
+  screenSharing,
+  isOnStage,
+  canSwap,
+  large = false,
+  onSwapToStage,
+}) => {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    if (el.srcObject !== stream) {
+      el.srcObject = stream;
+    }
+    if (stream) {
+      void el.play().catch(() => {
+        // Browser may require user gesture if audio unmuted
+      });
+    }
+  }, [stream]);
+
+  const showVideoElement = Boolean(stream && stream.getVideoTracks().length > 0 && hasActiveVideo);
+  const initials = name
+    .split(' ')
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() || '')
+    .join('');
+
+  return (
+    <div
+      className={`relative rounded-xl overflow-hidden bg-[#080D2B] border transition-colors flex flex-col justify-between ${
+        isOnStage ? 'border-amber-400/90 ring-2 ring-amber-400/30' : 'border-slate-700/80'
+      } ${large ? 'aspect-video min-h-[280px] sm:min-h-[380px] w-full' : 'aspect-video min-h-[170px] w-full'}`}
+    >
+      {/* Hidden audio-capable video element even when camera off so remote mic still plays */}
+      <video
+        ref={videoRef}
+        autoPlay
+        playsInline
+        muted={muted || speakerMuted}
+        className={`w-full h-full ${screenSharing ? 'object-contain bg-slate-950' : 'object-cover'} ${
+          showVideoElement ? 'opacity-100' : 'opacity-0 pointer-events-none absolute inset-0'
+        }`}
+      />
+
+      {!showVideoElement && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center p-4 text-center bg-gradient-to-br from-[#0B1136] via-[#111A4D] to-[#080D2B]">
+          <div
+            className={`rounded-full flex items-center justify-center font-bold text-white border border-white/20 bg-white/10 ${
+              large ? 'w-20 h-20 text-2xl' : 'w-12 h-12 text-base'
+            }`}
+          >
+            {initials || 'DDL'}
+          </div>
+          <div className={`mt-3 font-semibold text-white truncate max-w-[90%] ${large ? 'text-base' : 'text-xs'}`}>
+            {name}
+          </div>
+          <div className="text-[11px] text-blue-200/90 truncate max-w-[90%]">{subtitle}</div>
+        </div>
+      )}
+
+      {/* Top overlay badges */}
+      <div className="relative z-10 p-2.5 flex items-start justify-between gap-2 pointer-events-none">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span
+            className={`px-2 py-0.5 text-[10px] font-semibold rounded-md ${
+              role === 'host'
+                ? 'bg-amber-500 text-slate-950'
+                : 'bg-blue-600/90 text-white'
+            }`}
+          >
+            {role === 'host' ? 'Anfitrión' : 'Panelista'}
+          </span>
+          {screenSharing && (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold bg-emerald-600 text-white rounded-md">
+              <MonitorUp className="w-3 h-3" />
+              Pantalla
+            </span>
+          )}
+          {isOnStage && (
+            <span className="px-2 py-0.5 text-[10px] font-semibold bg-white/15 text-amber-200 border border-amber-300/40 rounded-md">
+              En Escenario
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5 pointer-events-auto">
+          <span
+            className={`p-1.5 rounded-md ${
+              micOn ? 'bg-emerald-600/90 text-white' : 'bg-slate-900/80 text-slate-300'
+            }`}
+            title={micOn ? 'Micrófono activo' : 'Micrófono silenciado'}
+          >
+            {micOn ? <Mic className="w-3.5 h-3.5" /> : <MicOff className="w-3.5 h-3.5" />}
+          </span>
+        </div>
+      </div>
+
+      {/* Bottom nameplate & swap trigger */}
+      <div className="relative z-10 p-2.5 bg-gradient-to-t from-slate-950/90 via-slate-950/60 to-transparent flex items-center justify-between gap-2">
+        <div className="min-w-0">
+          <div className="text-xs font-semibold text-white truncate">{name}</div>
+          <div className="text-[11px] text-slate-300 truncate">{subtitle}</div>
+        </div>
+
+        {canSwap && !isOnStage && (
+          <button
+            type="button"
+            onClick={onSwapToStage}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold text-slate-950 bg-amber-400 rounded-lg hover:bg-amber-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <ArrowLeftRight className="w-3.5 h-3.5" />
+            Intercambiar pantalla
+          </button>
+        )}
+      </div>
+    </div>
+  );
+};
+
+export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
+  devotionalId,
+  initialDevotional = null,
+  mode,
+  viewerUid,
+  initialDisplayName,
+  onExit,
+  onEndDevotional,
+  onOpenManagePanelists,
+}) => {
+  const [devotional, setDevotional] = useState<VirtualDevotional | null>(initialDevotional);
+  const [panelists, setPanelists] = useState<DevotionalPanelist[]>([]);
+  const [presenceList, setPresenceList] = useState<DevotionalPresence[]>([]);
+  const [messages, setMessages] = useState<DevotionalMessage[]>([]);
+  const [roomError, setRoomError] = useState<string | null>(null);
+
+  const [guestName, setGuestName] = useState<string>(() => {
+    if (mode !== 'viewer') return initialDisplayName;
+    try {
+      const saved = window.sessionStorage.getItem('ddl_guest_viewer_name');
+      return saved || initialDisplayName || 'Invitado';
+    } catch {
+      return initialDisplayName || 'Invitado';
+    }
+  });
+
+  const [messageInput, setMessageInput] = useState('');
+  const [sendingMsg, setSendingMsg] = useState(false);
+  const [endingConfirm, setEndingConfirm] = useState(false);
+  const [endingBusy, setEndingBusy] = useState(false);
+  const [speakerMuted, setSpeakerMuted] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [floatingEmojis, setFloatingEmojis] = useState<
+    { id: string; emoji: string; senderName: string; offsetPct: number }[]
+  >([]);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const seenEmojiIdsRef = useRef<Set<string>>(new Set());
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
+
+  const effectiveRole: 'host' | 'panelist' | 'viewer' = useMemo(() => {
+    if (!devotional) return mode;
+    if (viewerUid && devotional.hostUid === viewerUid) return 'host';
+    if (viewerUid && devotional.panelistUids.includes(viewerUid)) return 'panelist';
+    return 'viewer';
+  }, [devotional, viewerUid, mode]);
+
+  const mySessionId = useMemo(
+    () => getOrCreateTabSessionId(effectiveRole),
+    [effectiveRole]
+  );
+
+  const isLive = devotional?.status === 'En Vivo';
+  const isHost = effectiveRole === 'host';
+  const isPanelist = effectiveRole === 'panelist';
+  const isBroadcaster = isHost || isPanelist;
+  const canSwapStage = Boolean(
+    isLive && (isHost || (isPanelist && devotional?.allowPanelistSwap))
+  );
+
+  // Subscribe to devotional room + panelists + presence + messages
+  useEffect(() => {
+    const unsub = subscribeToDevotionalRoom({
+      devotionalId,
+      onDevotional: setDevotional,
+      onPanelists: setPanelists,
+      onPresence: setPresenceList,
+      onMessages: setMessages,
+      onError: (err) => setRoomError(err.message),
+    });
+    return () => unsub();
+  }, [devotionalId]);
+
+  // Keep clock ticking for active presence threshold
+  useEffect(() => {
+    const id = setInterval(() => setNowMs(Date.now()), 10000);
+    return () => clearInterval(id);
+  }, []);
+
+  const activePresences = useMemo(
+    () => presenceList.filter((p) => nowMs - (p.lastSeenMs || 0) <= 50_000),
+    [presenceList, nowMs]
+  );
+
+  const connectedCounts = useMemo(() => {
+    const uniqueSessions = new Map<string, DevotionalPresence>();
+    for (const p of activePresences) {
+      uniqueSessions.set(p.sessionId, p);
+    }
+    if (isLive && !uniqueSessions.has(mySessionId)) {
+      uniqueSessions.set(mySessionId, {
+        id: mySessionId,
+        devotionalId,
+        sessionId: mySessionId,
+        uid: viewerUid,
+        role: effectiveRole,
+        displayName: guestName || 'Invitado',
+        lastSeenMs: nowMs,
+        updatedAt: null as unknown as DevotionalPresence['updatedAt'],
+      });
+    }
+    let panelCount = 0;
+    let viewerCount = 0;
+    uniqueSessions.forEach((p) => {
+      if (p.role === 'host' || p.role === 'panelist') panelCount += 1;
+      else viewerCount += 1;
+    });
+    return {
+      total: uniqueSessions.size,
+      panelCount,
+      viewerCount,
+    };
+  }, [activePresences, isLive, mySessionId, devotionalId, viewerUid, effectiveRole, guestName, nowMs]);
+
+  // Heartbeat presence while devotional is live
+  useEffect(() => {
+    if (!devotionalId || !isLive) return;
+    const cleanName = (isBroadcaster ? initialDisplayName : guestName).trim() || 'Invitado';
+
+    const pushAlive = () => {
+      void upsertDevotionalPresence({
+        devotionalId,
+        sessionId: mySessionId,
+        uid: isBroadcaster ? viewerUid : '',
+        role: effectiveRole,
+        displayName: cleanName,
+        active: true,
+      });
+    };
+
+    pushAlive();
+    const intervalId = setInterval(pushAlive, 18_000);
+
+    const handlePageHide = () => {
+      void upsertDevotionalPresence({
+        devotionalId,
+        sessionId: mySessionId,
+        uid: isBroadcaster ? viewerUid : '',
+        role: effectiveRole,
+        displayName: cleanName,
+        active: false,
+      });
+    };
+
+    window.addEventListener('pagehide', handlePageHide);
+    return () => {
+      clearInterval(intervalId);
+      window.removeEventListener('pagehide', handlePageHide);
+      handlePageHide();
+    };
+  }, [devotionalId, isLive, mySessionId, isBroadcaster, viewerUid, effectiveRole, initialDisplayName, guestName]);
+
+  // WebRTC Audio / Video / Screen Share Engine
+  const webrtc = useDevotionalWebRTC({
+    devotionalId,
+    isLive: Boolean(isLive),
+    mySessionId,
+    myUid: viewerUid,
+    myRole: effectiveRole,
+    activePresences,
+  });
+
+  // Trigger floating religious emoji animations when new emoji messages arrive
+  useEffect(() => {
+    const recentThreshold = Date.now() - 5000;
+    const newBursts: { id: string; emoji: string; senderName: string; offsetPct: number }[] = [];
+    for (const msg of messages) {
+      if (msg.kind === 'emoji' && msg.emoji && !seenEmojiIdsRef.current.has(msg.id)) {
+        seenEmojiIdsRef.current.add(msg.id);
+        if (msg.createdAtMs >= recentThreshold) {
+          newBursts.push({
+            id: msg.id,
+            emoji: msg.emoji,
+            senderName: msg.senderName,
+            offsetPct: 12 + Math.floor(Math.random() * 68),
+          });
+        }
+      }
+    }
+    if (newBursts.length > 0) {
+      setFloatingEmojis((prev) => [...prev.slice(-10), ...newBursts]);
+      const timerId = setTimeout(() => {
+        const dropIds = new Set(newBursts.map((b) => b.id));
+        setFloatingEmojis((prev) => prev.filter((item) => !dropIds.has(item.id)));
+      }, 2800);
+      return () => clearTimeout(timerId);
+    }
+    return undefined;
+  }, [messages]);
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }, [messages.length]);
+
+  const handleSaveGuestName = (val: string) => {
+    setGuestName(val);
+    try {
+      window.sessionStorage.setItem('ddl_guest_viewer_name', val);
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
+  const handleSendEmoji = async (emoji: string) => {
+    if (!isLive) return;
+    setRoomError(null);
+    try {
+      await sendDevotionalMessageOrEmoji({
+        devotionalId,
+        kind: 'emoji',
+        emoji,
+        senderRole: effectiveRole,
+        senderName: (isBroadcaster ? initialDisplayName : guestName) || 'Invitado',
+        senderSessionId: mySessionId,
+      });
+    } catch (err) {
+      setRoomError(err instanceof Error ? err.message : 'No se pudo enviar la reacción.');
+    }
+  };
+
+  const handleSendChat = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isLive || !messageInput.trim()) return;
+    setSendingMsg(true);
+    setRoomError(null);
+    try {
+      await sendDevotionalMessageOrEmoji({
+        devotionalId,
+        kind: 'chat',
+        text: messageInput,
+        senderRole: effectiveRole,
+        senderName: (isBroadcaster ? initialDisplayName : guestName) || 'Invitado',
+        senderSessionId: mySessionId,
+      });
+      setMessageInput('');
+    } catch (err) {
+      setRoomError(err instanceof Error ? err.message : 'No se pudo enviar el mensaje.');
+    } finally {
+      setSendingMsg(false);
+    }
+  };
+
+  const handleSwapStage = async (targetUid: string, switchToSpotlight: boolean = true) => {
+    if (!canSwapStage || !devotional) return;
+    try {
+      await swapDevotionalStage({
+        devotionalId: devotional.id,
+        activeStageUid: targetUid,
+        stageMode: switchToSpotlight ? 'spotlight' : devotional.stageMode,
+      });
+    } catch (err) {
+      setRoomError(err instanceof Error ? err.message : 'No se pudo intercambiar pantalla.');
+    }
+  };
+
+  const handleToggleScreenAndMaybeFocus = async () => {
+    const starting = !webrtc.screenSharing;
+    await webrtc.toggleScreenShare();
+    if (starting && canSwapStage && devotional && viewerUid) {
+      await swapDevotionalStage({
+        devotionalId: devotional.id,
+        activeStageUid: viewerUid,
+        stageMode: 'spotlight',
+      }).catch(() => {});
+    }
+  };
+
+  const handleConfirmEnd = async () => {
+    if (!onEndDevotional) return;
+    setEndingBusy(true);
+    try {
+      webrtc.stopAllLocalMedia();
+      await onEndDevotional();
+    } finally {
+      setEndingBusy(false);
+      setEndingConfirm(false);
+    }
+  };
+
+  // Resolve active stream for each panelist
+  const sessionByUid = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const pr of activePresences) {
+      if (pr.uid && (pr.role === 'host' || pr.role === 'panelist')) {
+        map.set(pr.uid, pr.sessionId);
+      }
+    }
+    return map;
+  }, [activePresences]);
+
+  const effectivePanelists = useMemo(() => {
+    if (panelists.length > 0) return panelists;
+    if (!devotional) return [];
+    return [
+      {
+        id: devotional.hostUid,
+        devotionalId: devotional.id,
+        hostUid: devotional.hostUid,
+        uid: devotional.hostUid,
+        name: devotional.hostName,
+        level: devotional.hostLevel,
+        role: 'host' as const,
+        sessionId: sessionByUid.get(devotional.hostUid) || '',
+        cameraOn: false,
+        micOn: false,
+        screenSharing: false,
+        updatedAt: devotional.updatedAt,
+      },
+    ];
+  }, [panelists, devotional, sessionByUid]);
+
+  const stagePanelist =
+    effectivePanelists.find((p) => p.uid === devotional?.activeStageUid) ||
+    effectivePanelists[0] ||
+    null;
+
+  const secondaryPanelists = effectivePanelists.filter(
+    (p) => !stagePanelist || p.uid !== stagePanelist.uid
+  );
+
+  const getStreamForPanelist = (p: DevotionalPanelist): {
+    stream: MediaStream | null;
+    isLocal: boolean;
+    hasActiveVideo: boolean;
+    micOn: boolean;
+    screenSharing: boolean;
+  } => {
+    const isSelf = isBroadcaster && p.uid === viewerUid;
+    if (isSelf) {
+      return {
+        stream: webrtc.localStream,
+        isLocal: true,
+        hasActiveVideo: webrtc.cameraOn || webrtc.screenSharing,
+        micOn: webrtc.micOn,
+        screenSharing: webrtc.screenSharing,
+      };
+    }
+    const remoteSid = p.sessionId || sessionByUid.get(p.uid) || '';
+    const rStream = remoteSid ? webrtc.remoteStreams[remoteSid] ?? null : null;
+    const remoteVideoTracks = rStream ? rStream.getVideoTracks().filter((t) => t.readyState === 'live') : [];
+    return {
+      stream: rStream,
+      isLocal: false,
+      hasActiveVideo: (p.cameraOn || p.screenSharing) && remoteVideoTracks.length > 0,
+      micOn: p.micOn,
+      screenSharing: p.screenSharing,
+    };
+  };
+
+  if (!devotional) {
+    return (
+      <div className="bg-white border border-slate-200 rounded-xl p-8 text-center space-y-4">
+        <div className="text-sm font-medium text-slate-700">
+          {roomError || 'Cargando sala del Devocional Virtual...'}
+        </div>
+        <button
+          type="button"
+          onClick={onExit}
+          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-slate-700 bg-slate-100 rounded-lg hover:bg-slate-200 cursor-pointer"
+        >
+          <ArrowLeft className="w-4 h-4" />
+          Volver
+        </button>
+      </div>
+    );
+  }
+
+  if (devotional.status === 'Finalizado') {
+    return (
+      <div className="bg-white border border-slate-200 rounded-xl p-8 max-w-xl mx-auto text-center space-y-4">
+        <div className="w-12 h-12 rounded-full bg-slate-100 text-[#0B1136] flex items-center justify-center mx-auto">
+          <Radio className="w-6 h-6" />
+        </div>
+        <h2 className="text-xl font-bold text-slate-900">Devocional Virtual Finalizado</h2>
+        <p className="text-sm text-slate-600">
+          La transmisión <strong>{devotional.title}</strong> dirigida por{' '}
+          <strong>{devotional.hostName}</strong> ha concluido. ¡Dios te bendiga!
+        </p>
+        <button
+          type="button"
+          onClick={onExit}
+          className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#0B1136] rounded-lg hover:bg-blue-950 transition-colors cursor-pointer"
+        >
+          <ArrowLeft className="w-4 h-4" />
+          Volver
+        </button>
+      </div>
+    );
+  }
+
+  const canWriteChat =
+    isLive && (isBroadcaster || devotional.allowViewerChat);
+
+  return (
+    <div className="space-y-4">
+      {/* Broadcast Top Header */}
+      <div className="bg-[#0B1136] text-white rounded-xl p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+        <div className="space-y-1.5 min-w-0">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 text-[11px] font-bold bg-red-600 text-white rounded-md">
+              <span className="w-2 h-2 rounded-full bg-white animate-pulse" />
+              EN VIVO
+            </span>
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 text-[11px] font-mono font-semibold bg-white/10 text-blue-100 rounded-md tabular-nums">
+              <Users className="w-3.5 h-3.5" />
+              Conectados: {connectedCounts.total}
+            </span>
+            <span className="text-xs text-blue-200 truncate">
+              Anfitrión: <strong className="text-white">{devotional.hostName}</strong> (
+              {formatLeadershipLevelLabel(devotional.hostLevel)})
+            </span>
+          </div>
+
+          <h2 className="text-lg sm:text-xl font-bold tracking-tight text-white truncate">
+            {devotional.title}
+          </h2>
+          {devotional.topic && (
+            <p className="text-xs text-blue-200 line-clamp-2">{devotional.topic}</p>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {effectiveRole === 'viewer' && (
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium bg-white/10 text-blue-100 rounded-lg">
+              <ShieldCheck className="w-3.5 h-3.5" />
+              Modo Espectador
+            </span>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setSpeakerMuted((prev) => !prev)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-white/10 hover:bg-white/20 text-white rounded-lg transition-colors cursor-pointer"
+            title={speakerMuted ? 'Activar sonido del seminario' : 'Silenciar sonido entrante'}
+          >
+            {speakerMuted ? <VolumeX className="w-4 h-4 text-amber-300" /> : <Volume2 className="w-4 h-4" />}
+            <span>{speakerMuted ? 'Sonido silenciado' : 'Audio activo'}</span>
+          </button>
+
+          {canSwapStage && (
+            <div className="inline-flex rounded-lg bg-white/10 p-0.5">
+              <button
+                type="button"
+                onClick={() =>
+                  void updateDevotionalRoomSettings({
+                    devotionalId: devotional.id,
+                    stageMode: 'spotlight',
+                  })
+                }
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                  devotional.stageMode === 'spotlight'
+                    ? 'bg-white text-[#0B1136]'
+                    : 'text-blue-100 hover:text-white'
+                }`}
+              >
+                <Columns2 className="w-3.5 h-3.5" />
+                Escenario
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  void updateDevotionalRoomSettings({
+                    devotionalId: devotional.id,
+                    stageMode: 'forum',
+                  })
+                }
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                  devotional.stageMode === 'forum'
+                    ? 'bg-white text-[#0B1136]'
+                    : 'text-blue-100 hover:text-white'
+                }`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+                Foro ({effectivePanelists.length})
+              </button>
+            </div>
+          )}
+
+          {isHost && onOpenManagePanelists && (
+            <button
+              type="button"
+              onClick={onOpenManagePanelists}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-white/10 hover:bg-white/20 text-white rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Users className="w-4 h-4" />
+              Panelistas ({effectivePanelists.length})
+            </button>
+          )}
+
+          {isHost && (
+            <button
+              type="button"
+              onClick={() => setSettingsOpen((prev) => !prev)}
+              className="p-2 bg-white/10 hover:bg-white/20 text-white rounded-lg transition-colors cursor-pointer"
+              aria-label="Configuración del foro"
+              title="Permisos del foro y espectadores"
+            >
+              <Settings2 className="w-4 h-4" />
+            </button>
+          )}
+
+          {isHost && onEndDevotional ? (
+            endingConfirm ? (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={endingBusy}
+                  onClick={() => void handleConfirmEnd()}
+                  className="px-3 py-2 text-xs font-semibold bg-red-600 hover:bg-red-700 text-white rounded-lg whitespace-nowrap cursor-pointer"
+                >
+                  {endingBusy ? 'Finalizando...' : 'Confirmar fin'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEndingConfirm(false)}
+                  className="px-2.5 py-2 text-xs font-semibold bg-white/15 hover:bg-white/25 text-white rounded-lg cursor-pointer"
+                >
+                  Cancelar
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setEndingConfirm(true)}
+                className="px-3.5 py-2 text-xs font-semibold bg-red-600 hover:bg-red-700 text-white rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              >
+                Finalizar Devocional Virtual
+              </button>
+            )
+          ) : (
+            <button
+              type="button"
+              onClick={onExit}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-white/10 hover:bg-white/20 text-white rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              Salir
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Host Forum Permissions Drawer */}
+      {isHost && settingsOpen && (
+        <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center gap-6">
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={devotional.allowPanelistSwap}
+                onChange={(e) =>
+                  void updateDevotionalRoomSettings({
+                    devotionalId: devotional.id,
+                    allowPanelistSwap: e.target.checked,
+                  })
+                }
+                className="rounded border-slate-300 text-[#0B1136] focus:ring-blue-700"
+              />
+              Permitir que los panelistas intercambien pantalla en el foro
+            </label>
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={devotional.allowViewerChat}
+                onChange={(e) =>
+                  void updateDevotionalRoomSettings({
+                    devotionalId: devotional.id,
+                    allowViewerChat: e.target.checked,
+                  })
+                }
+                className="rounded border-slate-300 text-[#0B1136] focus:ring-blue-700"
+              />
+              Permitir mensajes cortos de espectadores invitados
+            </label>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(false)}
+            className="text-xs text-slate-500 hover:text-slate-800 cursor-pointer"
+          >
+            Cerrar
+          </button>
+        </div>
+      )}
+
+      {(roomError || webrtc.mediaError) && (
+        <div className="p-3 rounded-lg border border-amber-200 bg-amber-50 text-xs text-amber-950 flex items-center justify-between gap-3">
+          <span>{roomError || webrtc.mediaError}</span>
+          <button
+            type="button"
+            onClick={() => {
+              setRoomError(null);
+              webrtc.clearMediaError();
+            }}
+            className="p-1 text-amber-700 hover:text-amber-950 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Main Split: Stage & Panelists + Live Reactions / Short Chat */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+        {/* Stage + Controls */}
+        <div className="xl:col-span-8 space-y-4">
+          <div className="relative bg-slate-950 rounded-xl p-3 sm:p-4 border border-slate-800 space-y-3">
+            {/* Floating religious emoji reactions overlay */}
+            {floatingEmojis.length > 0 && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-4 bottom-16 top-8 z-20 overflow-hidden"
+              >
+                {floatingEmojis.map((item) => (
+                  <div
+                    key={item.id}
+                    style={{ left: `${item.offsetPct}%` }}
+                    className="absolute bottom-2 animate-bounce flex items-center gap-1 px-2 py-1 rounded-full bg-slate-900/75 border border-white/15 text-xs text-white shadow-lg"
+                  >
+                    <span className="text-lg leading-none">{item.emoji}</span>
+                    <span className="text-[10px] font-medium text-blue-100 max-w-[90px] truncate">
+                      {item.senderName}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {devotional.stageMode === 'spotlight' && stagePanelist ? (
+              <>
+                {(() => {
+                  const media = getStreamForPanelist(stagePanelist);
+                  return (
+                    <VideoTilePlayer
+                      stream={media.stream}
+                      muted={media.isLocal}
+                      speakerMuted={speakerMuted}
+                      hasActiveVideo={media.hasActiveVideo}
+                      name={stagePanelist.name}
+                      subtitle={formatLeadershipLevelLabel(stagePanelist.level)}
+                      role={stagePanelist.role}
+                      micOn={media.micOn}
+                      screenSharing={media.screenSharing}
+                      isOnStage={true}
+                      canSwap={false}
+                      large={true}
+                      onSwapToStage={() => {}}
+                    />
+                  );
+                })()}
+
+                {secondaryPanelists.length > 0 && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {secondaryPanelists.map((p) => {
+                      const media = getStreamForPanelist(p);
+                      return (
+                        <VideoTilePlayer
+                          key={p.uid}
+                          stream={media.stream}
+                          muted={media.isLocal}
+                          speakerMuted={speakerMuted}
+                          hasActiveVideo={media.hasActiveVideo}
+                          name={p.name}
+                          subtitle={formatLeadershipLevelLabel(p.level)}
+                          role={p.role}
+                          micOn={media.micOn}
+                          screenSharing={media.screenSharing}
+                          isOnStage={false}
+                          canSwap={canSwapStage}
+                          onSwapToStage={() => void handleSwapStage(p.uid, true)}
+                        />
+                      );
+                    })}
+                  </div>
+                )}
+              </>
+            ) : (
+              <div
+                className={`grid gap-3 ${
+                  effectivePanelists.length <= 1
+                    ? 'grid-cols-1'
+                    : effectivePanelists.length === 2
+                      ? 'grid-cols-1 md:grid-cols-2'
+                      : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
+                }`}
+              >
+                {effectivePanelists.map((p) => {
+                  const media = getStreamForPanelist(p);
+                  return (
+                    <VideoTilePlayer
+                      key={p.uid}
+                      stream={media.stream}
+                      muted={media.isLocal}
+                      speakerMuted={speakerMuted}
+                      hasActiveVideo={media.hasActiveVideo}
+                      name={p.name}
+                      subtitle={formatLeadershipLevelLabel(p.level)}
+                      role={p.role}
+                      micOn={media.micOn}
+                      screenSharing={media.screenSharing}
+                      isOnStage={devotional.activeStageUid === p.uid}
+                      canSwap={canSwapStage}
+                      large={effectivePanelists.length === 1}
+                      onSwapToStage={() => void handleSwapStage(p.uid, true)}
+                    />
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Broadcaster Controls Dock (Host & Selected Panelists only) */}
+          {isBroadcaster && (
+            <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void webrtc.toggleCamera()}
+                  className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                    webrtc.cameraOn
+                      ? 'bg-[#0B1136] text-white border-[#0B1136]'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                  }`}
+                >
+                  {webrtc.cameraOn ? <Video className="w-4 h-4" /> : <VideoOff className="w-4 h-4" />}
+                  {webrtc.cameraOn ? 'Cámara Activa' : 'Activar Cámara'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void webrtc.toggleMic()}
+                  className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                    webrtc.micOn
+                      ? 'bg-emerald-700 text-white border-emerald-700'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                  }`}
+                >
+                  {webrtc.micOn ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
+                  {webrtc.micOn ? 'Micrófono Activo' : 'Activar Micrófono'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleToggleScreenAndMaybeFocus()}
+                  className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                    webrtc.screenSharing
+                      ? 'bg-blue-700 text-white border-blue-700'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                  }`}
+                >
+                  {webrtc.screenSharing ? (
+                    <MonitorOff className="w-4 h-4" />
+                  ) : (
+                    <MonitorUp className="w-4 h-4" />
+                  )}
+                  {webrtc.screenSharing ? 'Dejar de compartir' : 'Compartir Pantalla'}
+                </button>
+              </div>
+
+              {canSwapStage && devotional.activeStageUid !== viewerUid && (
+                <button
+                  type="button"
+                  onClick={() => void handleSwapStage(viewerUid, true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-950 bg-amber-400 rounded-lg hover:bg-amber-300 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <ArrowLeftRight className="w-4 h-4" />
+                  Pasar mi pantalla al escenario
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Right Column: Spectator Reactions (Religious Emojis) & Short Messages */}
+        <aside className="xl:col-span-4 bg-white border border-slate-200 rounded-xl flex flex-col overflow-hidden h-[560px]">
+          <div className="px-4 py-3.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">
+                Interacción y Emojis
+              </h3>
+              <p className="text-[11px] text-slate-500">
+                Visible para anfitrión, panelistas y conectados ({connectedCounts.total})
+              </p>
+            </div>
+            <span className="text-[11px] font-mono font-semibold text-[#0B1136] tabular-nums">
+              {connectedCounts.panelCount} pan · {connectedCounts.viewerCount} esp
+            </span>
+          </div>
+
+          {/* Guest Display Name (only for external unauthenticated spectators) */}
+          {effectiveRole === 'viewer' && !viewerUid && (
+            <div className="px-4 py-2.5 border-b border-slate-200 bg-blue-50/50 flex items-center gap-2">
+              <label htmlFor="guest-viewer-name" className="text-[11px] font-semibold text-slate-700 shrink-0">
+                Tu nombre:
+              </label>
+              <input
+                id="guest-viewer-name"
+                type="text"
+                maxLength={VALIDATION_LIMITS.DEVOTIONAL_DISPLAY_NAME_MAX}
+                value={guestName}
+                onChange={(e) => handleSaveGuestName(e.target.value)}
+                placeholder="Invitado"
+                className="flex-1 px-2.5 py-1 text-xs border border-slate-300 rounded-md bg-white focus:outline-none focus:ring-2 focus:ring-blue-700"
+              />
+            </div>
+          )}
+
+          {/* Religious Emojis Quick Strip */}
+          <div className="px-4 py-3 border-b border-slate-200 space-y-1.5">
+            <div className="text-[11px] font-semibold text-slate-600">
+              Enviar emoji religioso en vivo
+            </div>
+            <div className="grid grid-cols-8 gap-1.5">
+              {RELIGIOUS_EMOJIS.map((emoji) => (
+                <button
+                  key={emoji}
+                  type="button"
+                  disabled={!isLive}
+                  onClick={() => void handleSendEmoji(emoji)}
+                  title={`Enviar ${emoji}`}
+                  className="h-9 flex items-center justify-center text-lg rounded-lg border border-slate-200 bg-slate-50 hover:bg-blue-50 hover:border-blue-300 active:scale-95 transition-all disabled:opacity-40 cursor-pointer"
+                >
+                  {emoji}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Messages Feed */}
+          <div className="flex-1 overflow-y-auto p-4 space-y-2.5 bg-slate-50/60">
+            {messages.length === 0 ? (
+              <div className="text-center py-10 text-xs text-slate-500 space-y-1">
+                <p className="font-medium text-slate-700">Aún no hay mensajes ni reacciones</p>
+                <p>Envía un emoji 🙏 o un mensaje corto de ánimo para los panelistas.</p>
+              </div>
+            ) : (
+              messages.map((msg) => {
+                const roleLabel =
+                  msg.senderRole === 'host'
+                    ? 'Anfitrión'
+                    : msg.senderRole === 'panelist'
+                      ? 'Panelista'
+                      : 'Invitado';
+                return (
+                  <div
+                    key={msg.id}
+                    className={`rounded-lg px-3 py-2 text-xs border ${
+                      msg.senderRole === 'host'
+                        ? 'bg-amber-50/80 border-amber-200'
+                        : msg.senderRole === 'panelist'
+                          ? 'bg-blue-50/70 border-blue-200'
+                          : 'bg-white border-slate-200'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 mb-0.5">
+                      <span className="font-semibold text-slate-900 truncate">
+                        {msg.senderName}{' '}
+                        <span className="font-normal text-[10px] text-slate-500">
+                          · {roleLabel}
+                        </span>
+                      </span>
+                      <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                        {new Date(msg.createdAtMs).toLocaleTimeString('es-ES', {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </span>
+                    </div>
+                    {msg.kind === 'emoji' ? (
+                      <div className="text-xl leading-tight py-0.5">{msg.emoji}</div>
+                    ) : (
+                      <p className="text-slate-700 break-words leading-relaxed">{msg.text}</p>
+                    )}
+                  </div>
+                );
+              })
+            )}
+            <div ref={chatEndRef} />
+          </div>
+
+          {/* Short Message Composer */}
+          <form onSubmit={handleSendChat} className="p-3 border-t border-slate-200 bg-white space-y-1.5">
+            {canWriteChat ? (
+              <>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    maxLength={VALIDATION_LIMITS.DEVOTIONAL_MESSAGE_MAX}
+                    value={messageInput}
+                    onChange={(e) => setMessageInput(e.target.value)}
+                    placeholder="Escribe un mensaje corto (ej. ¡Amén, gloria a Dios!)..."
+                    className="flex-1 px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
+                  />
+                  <button
+                    type="submit"
+                    disabled={sendingMsg || !messageInput.trim()}
+                    aria-label="Enviar mensaje corto"
+                    className="inline-flex items-center justify-center p-2 bg-[#0B1136] text-white rounded-lg hover:bg-blue-950 disabled:opacity-45 cursor-pointer shrink-0"
+                  >
+                    <Send className="w-4 h-4" />
+                  </button>
+                </div>
+                <div className="flex items-center justify-between text-[10px] text-slate-400 font-mono">
+                  <span>Mensaje breve visible en el foro</span>
+                  <span>
+                    {messageInput.length}/{VALIDATION_LIMITS.DEVOTIONAL_MESSAGE_MAX}
+                  </span>
+                </div>
+              </>
+            ) : (
+              <div className="text-center text-xs text-slate-500 py-1">
+                El anfitrión deshabilitó temporalmente los mensajes escritos; puedes seguir enviando
+                emojis religiosos arriba.
+              </div>
+            )}
+          </form>
+        </aside>
+      </div>
+    </div>
+  );
+};

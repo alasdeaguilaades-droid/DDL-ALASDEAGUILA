@@ -21,6 +21,8 @@ import { GeneralFundView } from './components/views/GeneralFundView';
 import { LeaderProfileView } from './components/views/LeaderProfileView';
 import { MembersDirectoryView } from './components/views/MembersDirectoryView';
 import { SponsorshipTreeView } from './components/views/SponsorshipTreeView';
+import { TeachingsView } from './components/views/TeachingsView';
+import { VirtualDevotionalView } from './components/views/VirtualDevotionalView';
 import { WorkReportsView } from './components/views/WorkReportsView';
 import { auth } from './firebase/config';
 import {
@@ -64,6 +66,8 @@ import {
   subscribeToOwnLeaderPayouts,
   subscribeToOwnLinkedRecord,
   subscribeToSponsoredProgressFallback,
+  subscribeToVisibleDevotionals,
+  subscribeToVisibleTeachings,
   subscribeToWeeklyProgress,
   subscribeToWorkReports,
   syncDocumentUplineUids,
@@ -109,6 +113,9 @@ import {
   OfferingRecord,
   PastoralTestOverrideDuration,
   resolveMemberEffectiveLevelForMonth,
+  resolveVirtualDevotionalHostQualification,
+  TeachingSession,
+  VirtualDevotional,
   WeeklyProgress,
   WorkEvidence,
   WorkReport,
@@ -168,6 +175,10 @@ function AppShell() {
   const [announcementNotice, setAnnouncementNotice] = useState<string | null>(null);
   const [receivedNotifications, setReceivedNotifications] = useState<NotificationItem[]>([]);
   const [sentNotifications, setSentNotifications] = useState<NotificationItem[]>([]);
+  const [visibleTeachings, setVisibleTeachings] = useState<TeachingSession[]>([]);
+  const [selectedTeachingId, setSelectedTeachingId] = useState<string | null>(null);
+  const [visibleDevotionals, setVisibleDevotionals] = useState<VirtualDevotional[]>([]);
+  const [selectedDevotionalId, setSelectedDevotionalId] = useState<string | null>(null);
   const [testOverrideDraft, setTestOverrideDraft] = useState<{
     member: NetworkMember;
     initialLevel: LeadershipLevel;
@@ -237,6 +248,10 @@ function AppShell() {
         setFilialesLoading(false);
         setReceivedNotifications([]);
         setSentNotifications([]);
+        setVisibleTeachings([]);
+        setSelectedTeachingId(null);
+        setVisibleDevotionals([]);
+        setSelectedDevotionalId(null);
         setFundDistribution({ ...DEFAULT_FUND_DISTRIBUTION });
         lastPayoutFingerprintRef.current = '';
         lastPoolFingerprintRef.current = '';
@@ -717,6 +732,72 @@ function AppShell() {
       ])
     );
   }, [leaderProfile, ownMemberRecord]);
+
+  const invitedTeachingIdsKey = useMemo(() => {
+    const ids = Array.from(
+      new Set(
+        receivedNotifications
+          .filter((n) => n.type === 'teaching_invite' && Boolean(n.teachingId))
+          .map((n) => n.teachingId!)
+      )
+    );
+    return ids.join('|');
+  }, [receivedNotifications]);
+
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !leaderProfile) {
+      setVisibleTeachings([]);
+      return;
+    }
+    const invitedIds = invitedTeachingIdsKey.split('|').filter(Boolean);
+    const unsub = subscribeToVisibleTeachings({
+      uid: firebaseUser.uid,
+      authorityUids: authorityPoolUids,
+      invitedTeachingIds: invitedIds,
+      onData: setVisibleTeachings,
+      onError: (err) => setAsyncError(err),
+    });
+    return () => unsub();
+  }, [authReady, firebaseUser, leaderProfile, authorityPoolUids, invitedTeachingIdsKey]);
+
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !leaderProfile) {
+      setVisibleDevotionals([]);
+      return;
+    }
+    const unsub = subscribeToVisibleDevotionals({
+      uid: firebaseUser.uid,
+      onData: setVisibleDevotionals,
+      onError: (err) => setAsyncError(err),
+    });
+    return () => unsub();
+  }, [authReady, firebaseUser, leaderProfile]);
+
+  const devotionalHostQualification = useMemo(() => {
+    if (!leaderProfile) return undefined;
+    return resolveVirtualDevotionalHostQualification({
+      leader: leaderProfile,
+      ownMemberRecord,
+      ownProgressLogs,
+      progressLogs,
+      evidences,
+      receivedNotifications,
+      ownPayouts,
+    });
+  }, [
+    leaderProfile,
+    ownMemberRecord,
+    ownProgressLogs,
+    progressLogs,
+    evidences,
+    receivedNotifications,
+    ownPayouts,
+  ]);
+
+  const hasLiveDevotional = useMemo(
+    () => visibleDevotionals.some((d) => d.status === 'En Vivo'),
+    [visibleDevotionals]
+  );
 
   // Offerings, Payouts, Fund Pools & Fund Settings listeners
   useEffect(() => {
@@ -1597,6 +1678,10 @@ function AppShell() {
         onChangeWeek={setSelectedWeek}
         onOpenNewMember={() => handleOpenNewMember('ROOT')}
         onSignOut={() => void signOut(auth)}
+        hasLiveTeaching={visibleTeachings.some(
+          (t) => t.hostUid !== leaderProfile.uid && t.status === 'En Vivo'
+        )}
+        hasLiveDevotional={hasLiveDevotional}
       >
         {activeSection === 'overview' && (
           <ExecutiveOverview
@@ -1636,6 +1721,16 @@ function AppShell() {
             onMarkNotificationRead={handleMarkNotificationRead}
             onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
             onDeleteNotification={handleDeleteNotification}
+            onJoinTeaching={(teachingId) => {
+              setSelectedTeachingId(teachingId);
+              setActiveSection('teachings');
+            }}
+            devotionalHostQualification={devotionalHostQualification}
+            hasLiveDevotional={hasLiveDevotional}
+            onJoinDevotional={(devotionalId) => {
+              setSelectedDevotionalId(devotionalId);
+              setActiveSection('devotional');
+            }}
             onApplyMemberLevels={handleApplyMemberLevels}
             onOverrideMemberLevel={handleRequestPastoralTestOverride}
             onFinishTestOverride={handleFinishPastoralTestEarly}
@@ -1713,6 +1808,30 @@ function AppShell() {
             onPurgeClosedMonthEvidences={
               isPastoralRole ? handlePurgeClosedMonthEvidences : undefined
             }
+          />
+        )}
+
+        {activeSection === 'teachings' && (
+          <TeachingsView
+            leader={leaderProfile}
+            members={members}
+            selectedWeek={selectedWeek}
+            visibleTeachings={visibleTeachings}
+            selectedTeachingId={selectedTeachingId}
+            onSelectTeachingId={setSelectedTeachingId}
+          />
+        )}
+
+        {activeSection === 'devotional' && devotionalHostQualification && (
+          <VirtualDevotionalView
+            leader={leaderProfile}
+            members={members}
+            filiales={filiales}
+            selectedWeek={selectedWeek}
+            hostQualification={devotionalHostQualification}
+            visibleDevotionals={visibleDevotionals}
+            selectedDevotionalId={selectedDevotionalId}
+            onSelectDevotionalId={setSelectedDevotionalId}
           />
         )}
 

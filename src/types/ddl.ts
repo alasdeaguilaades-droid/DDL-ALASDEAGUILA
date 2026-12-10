@@ -73,6 +73,20 @@ export const VALIDATION_LIMITS = {
   NOTIFICATION_TITLE_MAX: 120,
   NOTIFICATION_MESSAGE_MIN: 2,
   NOTIFICATION_MESSAGE_MAX: 800,
+  TEACHING_TITLE_MIN: 2,
+  TEACHING_TITLE_MAX: 140,
+  TEACHING_FILE_NAME_MAX: 140,
+  TEACHING_MAX_SLIDES: 60,
+  TEACHING_SLIDE_BODY_MAX: 2000,
+  TEACHING_STROKE_POINTS_MAX: 24000,
+  TEACHING_TEXT_MAX: 240,
+  DEVOTIONAL_TITLE_MIN: 2,
+  DEVOTIONAL_TITLE_MAX: 140,
+  DEVOTIONAL_TOPIC_MAX: 240,
+  DEVOTIONAL_MAX_PANELISTS: 15,
+  DEVOTIONAL_DISPLAY_NAME_MIN: 2,
+  DEVOTIONAL_DISPLAY_NAME_MAX: 50,
+  DEVOTIONAL_MESSAGE_MAX: 180,
 } as const;
 
 export interface LeaderProfile {
@@ -407,7 +421,11 @@ export interface WorkReport {
   updatedAt: Timestamp;
 }
 
-export type NotificationType = 'month_closure' | 'leader_announcement';
+export type NotificationType =
+  | 'month_closure'
+  | 'leader_announcement'
+  | 'teaching_invite'
+  | 'devotional_invite';
 
 export interface NotificationItem {
   id: string;
@@ -424,8 +442,162 @@ export interface NotificationItem {
   achievedLevel: string;
   monthlyPoints: number;
   read: boolean;
+  teachingId?: string;
+  devotionalId?: string;
   createdAt: Timestamp;
   updatedAt: Timestamp;
+}
+
+export type TeachingFileType = 'pdf' | 'pptx' | 'image' | 'blank';
+export type TeachingStatus = 'Preparada' | 'En Vivo' | 'Finalizada';
+export type WhiteboardTool = 'pointer' | 'pen' | 'highlighter' | 'arrow' | 'rect' | 'text';
+export type PersistedStrokeTool = Exclude<WhiteboardTool, 'pointer'>;
+
+export interface TeachingSession {
+  id: string;
+  hostUid: string;
+  hostName: string;
+  hostLevel: LeadershipLevel;
+  branch: string;
+  title: string;
+  fileName: string;
+  fileType: TeachingFileType;
+  status: TeachingStatus;
+  currentSlideIndex: number;
+  totalSlides: number;
+  allowDiscipleDraw: boolean;
+  pointerVisible: boolean;
+  pointerX: number;
+  pointerY: number;
+  startedAtMs: number;
+  notifiedCount: number;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface TeachingParticipant {
+  id: string;
+  teachingId: string;
+  hostUid: string;
+  participantUid: string;
+  memberId: string;
+  memberName: string;
+  lineName: string;
+  joinedAt: Timestamp;
+}
+
+export interface TeachingSlide {
+  id: string;
+  teachingId: string;
+  hostUid: string;
+  slideIndex: number;
+  title: string;
+  bodyText: string;
+  imageDataUrl: string;
+  createdAt: Timestamp;
+}
+
+export interface ParsedTeachingSlide {
+  slideIndex: number;
+  title: string;
+  bodyText: string;
+  imageDataUrl: string;
+}
+
+export interface TeachingStroke {
+  id: string;
+  teachingId: string;
+  slideIndex: number;
+  authorUid: string;
+  authorName: string;
+  tool: PersistedStrokeTool;
+  color: string;
+  width: number;
+  pointsEncoded: string;
+  text: string;
+  createdAtMs: number;
+  createdAt: Timestamp;
+}
+
+export const RELIGIOUS_EMOJIS = ['🙏', '✝️', '🕊️', '📖', '❤️', '🙌', '🔥', '✨'] as const;
+export type ReligiousEmoji = (typeof RELIGIOUS_EMOJIS)[number];
+
+export type VirtualDevotionalStatus = 'Preparado' | 'En Vivo' | 'Finalizado';
+export type DevotionalStageMode = 'forum' | 'spotlight';
+export type DevotionalQualificationRefType = 'role' | 'payout' | 'closure_notification';
+
+export interface VirtualDevotional {
+  id: string;
+  hostUid: string;
+  hostName: string;
+  hostLevel: 'Líder Pastoral' | 'Pastor de Filial' | 'Pastor';
+  branch: string;
+  title: string;
+  topic: string;
+  status: VirtualDevotionalStatus;
+  stageMode: DevotionalStageMode;
+  activeStageUid: string;
+  panelistUids: string[];
+  allowPanelistSwap: boolean;
+  allowViewerChat: boolean;
+  qualificationRefType: DevotionalQualificationRefType;
+  qualificationRefId: string;
+  startedAtMs: number;
+  endedAtMs: number;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface DevotionalPanelist {
+  id: string; // uid
+  devotionalId: string;
+  hostUid: string;
+  uid: string;
+  name: string;
+  level: LeadershipLevel;
+  role: 'host' | 'panelist';
+  sessionId: string;
+  cameraOn: boolean;
+  micOn: boolean;
+  screenSharing: boolean;
+  updatedAt: Timestamp;
+}
+
+export interface DevotionalPresence {
+  id: string; // sessionId
+  devotionalId: string;
+  sessionId: string;
+  uid: string;
+  role: 'host' | 'panelist' | 'viewer';
+  displayName: string;
+  lastSeenMs: number;
+  updatedAt: Timestamp;
+}
+
+export interface DevotionalMessage {
+  id: string;
+  devotionalId: string;
+  kind: 'chat' | 'emoji';
+  emoji: string;
+  text: string;
+  senderRole: 'host' | 'panelist' | 'viewer';
+  senderName: string;
+  senderSessionId: string;
+  createdAtMs: number;
+  createdAt: Timestamp;
+}
+
+export interface DevotionalSignal {
+  id: string;
+  devotionalId: string;
+  fromSessionId: string;
+  toSessionId: string;
+  fromUid: string;
+  fromRole: 'host' | 'panelist' | 'viewer';
+  kind: 'offer' | 'answer' | 'ice';
+  payload: string;
+  createdAtMs: number;
+  createdAt: Timestamp;
 }
 
 export type AppSection =
@@ -434,6 +606,8 @@ export type AppSection =
   | 'education'
   | 'members'
   | 'evidences'
+  | 'teachings'
+  | 'devotional'
   | 'branches'
   | 'fund'
   | 'reports'
@@ -721,6 +895,17 @@ export function getMonthKeyFromWeekKey(weekKey: string): string {
 
 export function getCurrentMonthKey(date: Date = new Date()): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+}
+
+export function getPreviousMonthKey(monthKey: string = getCurrentMonthKey()): string {
+  const match = monthKey.match(/^(\d{4})-(\d{2})$/);
+  if (!match) {
+    const now = new Date();
+    return getCurrentMonthKey(new Date(now.getFullYear(), now.getMonth() - 1, 1));
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  return getCurrentMonthKey(new Date(year, month - 2, 1));
 }
 
 export function getRecentMonthKeys(count: number = 4): string[] {
@@ -1033,5 +1218,122 @@ export function resolveMemberEffectiveLevelForMonth(params: {
     totalPoints: monthly.totalPoints,
     isTestActive,
     isExempt,
+  };
+}
+
+export interface VirtualDevotionalHostQualification {
+  eligible: boolean;
+  refType: DevotionalQualificationRefType;
+  refId: string;
+  prevMonthKey: string;
+  reason: string;
+}
+
+export function resolveVirtualDevotionalHostQualification(params: {
+  leader: LeaderProfile;
+  ownMemberRecord?: NetworkMember | null;
+  ownProgressLogs?: WeeklyProgress[];
+  progressLogs?: WeeklyProgress[];
+  evidences?: WorkEvidence[];
+  receivedNotifications?: NotificationItem[];
+  ownPayouts?: LeaderMonthlyPayout[];
+  currentMonthKey?: string;
+}): VirtualDevotionalHostQualification {
+  const {
+    leader,
+    ownMemberRecord,
+    ownProgressLogs = [],
+    progressLogs = [],
+    evidences = [],
+    receivedNotifications = [],
+    ownPayouts = [],
+    currentMonthKey = getCurrentMonthKey(),
+  } = params;
+
+  const prevMonthKey = getPreviousMonthKey(currentMonthKey);
+
+  if (isExemptLeadershipLevel(leader.leadershipLevel)) {
+    return {
+      eligible: true,
+      refType: 'role',
+      refId: leader.leadershipLevel,
+      prevMonthKey,
+      reason: `Habilitado por cargo pastoral (${formatLeadershipLevelLabel(leader.leadershipLevel)}).`,
+    };
+  }
+
+  const prevClosureNotif = receivedNotifications.find(
+    (n) =>
+      n.type === 'month_closure' &&
+      n.monthKey === prevMonthKey &&
+      n.achievedLevel === 'Líder Pastoral'
+  );
+  if (prevClosureNotif) {
+    return {
+      eligible: true,
+      refType: 'closure_notification',
+      refId: prevClosureNotif.id,
+      prevMonthKey,
+      reason: `Habilitado por alcanzar Líder Pastoral en ${formatMonthLabel(prevMonthKey)}.`,
+    };
+  }
+
+  const prevPayout = ownPayouts.find(
+    (p) => p.monthKey === prevMonthKey && p.leadershipLevel === 'Líder Pastoral'
+  );
+  if (prevPayout) {
+    return {
+      eligible: true,
+      refType: 'payout',
+      refId: prevPayout.id,
+      prevMonthKey,
+      reason: `Habilitado por calificación Líder Pastoral en ${formatMonthLabel(prevMonthKey)}.`,
+    };
+  }
+
+  if (ownMemberRecord) {
+    const mergedLogsMap = new Map<string, WeeklyProgress>();
+    for (const l of ownProgressLogs) mergedLogsMap.set(l.id, l);
+    for (const l of progressLogs) mergedLogsMap.set(l.id, l);
+    const prevCalc = computeMemberMonthlyQualifiedLevel({
+      member: ownMemberRecord,
+      progressLogs: Array.from(mergedLogsMap.values()),
+      evidences,
+      monthKey: prevMonthKey,
+    });
+    if (prevCalc.level === 'Líder Pastoral') {
+      return {
+        eligible: true,
+        refType: 'role',
+        refId: leader.leadershipLevel === 'Líder Pastoral' ? 'Líder Pastoral' : '',
+        prevMonthKey,
+        reason: `Habilitado por alcanzar Líder Pastoral (${prevCalc.totalPoints} pts) en ${formatMonthLabel(prevMonthKey)}.`,
+      };
+    }
+  }
+
+  const isOwnTestActive = Boolean(
+    ownMemberRecord && isMemberTestOverrideConfigured(ownMemberRecord)
+  );
+  if (
+    !isOwnTestActive &&
+    (leader.leadershipLevel === 'Líder Pastoral' ||
+      ownMemberRecord?.leadershipLevel === 'Líder Pastoral')
+  ) {
+    return {
+      eligible: true,
+      refType: 'role',
+      refId: 'Líder Pastoral',
+      prevMonthKey,
+      reason: 'Habilitado por nivel oficial Líder Pastoral.',
+    };
+  }
+
+  return {
+    eligible: false,
+    refType: 'role',
+    refId: '',
+    prevMonthKey,
+    reason: `Solo Pastor General, Pastor de Filial o miembros que alcanzaron Líder Pastoral en ${formatMonthLabel(prevMonthKey)} pueden iniciar el Devocional Virtual.`,
   };
 }

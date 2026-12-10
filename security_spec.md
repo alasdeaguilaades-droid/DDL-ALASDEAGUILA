@@ -7,6 +7,10 @@
 4. **Weekly Progress Referential Integrity**: Every `/weeklyProgress/{progressId}` document must reference an existing `/members/{memberId}` owned by `request.auth.uid`. Numeric counters (`audioDiarioCount`, `devocionalesCount`) must stay within `[0, 7]`.
 5. **Evidence Payload Bounding**: Every `/evidences/{evidenceId}` document must be owned by `request.auth.uid` and `imageDataUrl` must start with `data:image/` and stay under `450000` characters to prevent resource poisoning.
 6. **Temporal Integrity**: `createdAt` must equal `request.time` on create and remain immutable on update; `updatedAt` must equal `request.time` on both create and update.
+7. **Live Teaching Isolation & Downline Scoping**: `/teachings/{teachingId}` can only be created/modified/deleted by its `hostUid == request.auth.uid`, and can only be read by the host, a member listed in `/teachings/{teachingId}/participants/{uid}`, or a verified downline leader whose `sponsorLeaderUid` or `uplineUids` contains `hostUid`. Slide payloads (`imageDataUrl`) are strictly bounded under `450000` characters, and whiteboard strokes in `/strokes/{strokeId}` require either `hostUid == request.auth.uid` or `allowDiscipleDraw == true` during an active `'En Vivo'` session.
+8. **Teaching Invite Notification Authenticity**: `notifications` with `type == 'teaching_invite'` must reference an existing or atomically created `/teachings/{teachingId}` owned by `request.auth.uid` and a valid downline `recipientMemberId`.
+9. **Virtual Devotional Host Eligibility & Public Viewer Isolation**: `/devotionals/{devotionalId}` can only be created by a verified user whose profile is `Pastor`, `Pastor de Filial`, or `Líder Pastoral` (via profile, linked member record without active temporary test override, or published `leaderPayouts` / `month_closure` notification). Public unauthenticated reads are strictly limited to `/devotionals/{devotionalId}` documents with `status == 'En Vivo'` and zero PII; no private collections (`leaders`, `members`, `offerings`, `workReports`, etc.) are ever readable publicly.
+10. **Spectator Role & Emoji/Message Bounding**: Unauthenticated public guests joining `/devotionals/{devotionalId}` may only write `role == 'viewer'` presence (`uid == ''`) and `senderRole == 'viewer'` chat/emoji messages (`text.size() <= 180`, strict religious emoji allowlist) while `status == 'En Vivo'`, and may never modify panelists, stage focus (`activeStageUid`), or devotional status.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads
 1. **Unverified Email Spoof**: Write to `/leaders/userA` with `email_verified == false` -> **DENIED**.
@@ -21,3 +25,10 @@
 10. **Client-Forged Timestamp**: Create `/evidences/e1` with `createdAt: "2020-01-01T00:00:00Z"` instead of `request.time` -> **DENIED**.
 11. **1MB+ Junk String / ID Poisoning**: Create `/members/aaaa...200chars` -> **DENIED** by `isValidId()`.
 12. **Blanket List Query Scraping**: UserB runs `list` on `/members` without `where('leaderUid', '==', 'userB')` -> **DENIED** by `resource.data.leaderUid == request.auth.uid`.
+13. **Cross-Branch Whiteboard Hijack**: External UserC draws on `/teachings/t1/strokes/s1` or reads `/teachings/t1/slides/0` without being in `participants` or downline -> **DENIED**.
+14. **Locked Whiteboard Injection**: Disciple writes to `/teachings/t1/strokes/s1` when `allowDiscipleDraw == false` -> **DENIED**.
+15. **Public Guest Role Escalation**: Unauthenticated guest attempts to create `/devotionals/d1/presence/s1` with `role: "panelist"` or update `/devotionals/d1` `activeStageUid` -> **DENIED**.
+16. **Ended Devotional Scraping**: Unauthenticated guest reads `/devotionals/d1` after `status == 'Finalizado'` -> **DENIED**.
+17. **Disallowed Emoji / Message Flood**: Spectator writes `/devotionals/d1/messages/m1` with `text` > 180 chars or non-religious emoji -> **DENIED**.
+
+
