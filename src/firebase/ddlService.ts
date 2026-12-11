@@ -3472,17 +3472,21 @@ export function subscribeToDevotionalRoom(params: {
   };
 
   const unsubs: Array<() => void> = [];
+  let latestStatus: string = 'En Vivo';
 
   unsubs.push(
     onSnapshot(
       doc(db, 'devotionals', devotionalId),
       (snap) => {
         if (!snap.exists()) {
+          latestStatus = 'Finalizado';
           onDevotional(null);
         } else {
+          const data = snap.data() as Omit<VirtualDevotional, 'id'>;
+          latestStatus = data.status;
           onDevotional({
             id: snap.id,
-            ...(snap.data() as Omit<VirtualDevotional, 'id'>),
+            ...data,
           });
         }
       },
@@ -3512,8 +3516,11 @@ export function subscribeToDevotionalRoom(params: {
           });
         onPanelists(list);
       },
-      () => {
-        // Keep current panelists snapshot on transient permission close when stream ends
+      (err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (latestStatus !== 'Finalizado' && !msg.toLowerCase().includes('permission')) {
+          notifyErr(err);
+        }
       }
     )
   );
@@ -3528,8 +3535,11 @@ export function subscribeToDevotionalRoom(params: {
         }));
         onPresence(list);
       },
-      () => {
-        // Keep current presence snapshot if stream just transitioned to Finalizado
+      (err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (latestStatus !== 'Finalizado' && !msg.toLowerCase().includes('permission')) {
+          notifyErr(err);
+        }
       }
     )
   );
@@ -3543,13 +3553,13 @@ export function subscribeToDevotionalRoom(params: {
             id: d.id,
             ...(d.data() as Omit<DevotionalMessage, 'id'>),
           }))
-          .sort((a, b) => a.createdAtMs - b.createdAtMs)
+          .sort((a, b) => (a.createdAtMs || 0) - (b.createdAtMs || 0) || a.id.localeCompare(b.id))
           .slice(-80);
         onMessages(list);
       },
       (err) => {
         const msg = err instanceof Error ? err.message : String(err);
-        if (!msg.toLowerCase().includes('permission')) {
+        if (latestStatus !== 'Finalizado' || !msg.toLowerCase().includes('permission')) {
           notifyErr(err);
         }
       }
@@ -3972,6 +3982,7 @@ export async function sendDevotionalSignal(params: {
   fromRole: 'host' | 'panelist' | 'viewer';
   kind: 'offer' | 'answer' | 'ice';
   payload: string;
+  onError?: (err: Error) => void;
 }): Promise<void> {
   if (params.payload.length > 16000) return;
   try {
@@ -3986,8 +3997,10 @@ export async function sendDevotionalSignal(params: {
       createdAtMs: Date.now(),
       createdAt: serverTimestamp(),
     });
-  } catch {
-    // Ephemeral signaling fails silently if devotional ended
+  } catch (err) {
+    if (params.onError) {
+      params.onError(err instanceof Error ? err : new Error(String(err)));
+    }
   }
 }
 
@@ -3995,11 +4008,12 @@ export function subscribeToIncomingDevotionalSignals(params: {
   devotionalId: string;
   mySessionId: string;
   onSignal: (signal: DevotionalSignal) => void;
+  onError?: (err: Error) => void;
 }): () => void {
   const q = query(
     collection(db, 'devotionals', params.devotionalId, 'signals'),
     where('toSessionId', '==', params.mySessionId),
-    limit(100)
+    limit(300)
   );
   return onSnapshot(
     q,
@@ -4013,8 +4027,10 @@ export function subscribeToIncomingDevotionalSignals(params: {
         }
       }
     },
-    () => {
-      // Ignore if devotional closed
+    (err) => {
+      if (params.onError) {
+        params.onError(err instanceof Error ? err : new Error(String(err)));
+      }
     }
   );
 }

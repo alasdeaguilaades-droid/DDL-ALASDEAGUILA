@@ -629,7 +629,7 @@ service cloud.firestore {
     }
 
     function isValidReligiousEmoji(em) {
-      return em in ['', '🙏', '✝️', '🕊️', '📖', '❤️', '🙌', '🔥', '✨'];
+      return em in ['', '🙏', '✝️', '✝', '🕊️', '🕊', '📖', '❤️', '❤', '🙌', '🔥', '✨'];
     }
 
     function canHostDevotionalRule(data) {
@@ -1722,7 +1722,10 @@ service cloud.firestore {
       }
 
       match /presence/{sessionId} {
-        allow get, list: if isValidId(devotionalId) && (
+        allow get: if isValidId(devotionalId) && isValidSessionId(sessionId) && (
+          isDevotionalLive(devotionalId) || isDevotionalPanelist(devotionalId)
+        );
+        allow list: if isValidId(devotionalId) && (
           isDevotionalLive(devotionalId) || isDevotionalPanelist(devotionalId)
         );
         allow create: if isValidId(devotionalId) &&
@@ -1761,7 +1764,10 @@ service cloud.firestore {
       }
 
       match /messages/{messageId} {
-        allow get, list: if isValidId(devotionalId) && (
+        allow get: if isValidId(devotionalId) && isValidId(messageId) && (
+          isDevotionalLive(devotionalId) || isDevotionalPanelist(devotionalId)
+        );
+        allow list: if isValidId(devotionalId) && (
           isDevotionalLive(devotionalId) || isDevotionalPanelist(devotionalId)
         );
         allow create: if isValidId(devotionalId) &&
@@ -1771,6 +1777,7 @@ service cloud.firestore {
           isDevotionalLive(devotionalId) &&
           (
             incoming().kind == 'emoji' ||
+            !('allowViewerChat' in get(/databases/$(database)/documents/devotionals/$(devotionalId)).data) ||
             get(/databases/$(database)/documents/devotionals/$(devotionalId)).data.allowViewerChat == true ||
             isDevotionalPanelist(devotionalId)
           ) &&
@@ -1789,7 +1796,10 @@ service cloud.firestore {
       }
 
       match /signals/{signalId} {
-        allow get, list: if isValidId(devotionalId) && (
+        allow get: if isValidId(devotionalId) && isValidId(signalId) && (
+          isDevotionalLive(devotionalId) || isDevotionalPanelist(devotionalId)
+        );
+        allow list: if isValidId(devotionalId) && (
           isDevotionalLive(devotionalId) || isDevotionalPanelist(devotionalId)
         );
         allow create: if isValidId(devotionalId) &&

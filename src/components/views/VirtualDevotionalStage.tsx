@@ -60,7 +60,9 @@ interface VideoTilePlayerProps {
   stream: MediaStream | null;
   muted: boolean;
   speakerMuted: boolean;
+  autoplayBlocked: boolean;
   audioUnlockTick: number;
+  mediaTick?: number;
   hasActiveVideo: boolean;
   name: string;
   subtitle: string;
@@ -78,7 +80,9 @@ const VideoTilePlayer: React.FC<VideoTilePlayerProps> = ({
   stream,
   muted,
   speakerMuted,
+  autoplayBlocked,
   audioUnlockTick,
+  mediaTick = 0,
   hasActiveVideo,
   name,
   subtitle,
@@ -92,6 +96,7 @@ const VideoTilePlayer: React.FC<VideoTilePlayerProps> = ({
   onSwapToStage,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const effectiveMuted = muted || speakerMuted || autoplayBlocked;
 
   useEffect(() => {
     const el = videoRef.current;
@@ -99,19 +104,18 @@ const VideoTilePlayer: React.FC<VideoTilePlayerProps> = ({
     if (el.srcObject !== stream) {
       el.srcObject = stream;
     }
-    const shouldMuteElement = muted || speakerMuted;
-    el.muted = shouldMuteElement;
+    el.muted = effectiveMuted;
 
     if (stream) {
       void el.play().catch(() => {
-        if (!shouldMuteElement) {
+        if (!effectiveMuted) {
           el.muted = true;
           onAutoplayBlocked?.();
           void el.play().catch(() => {});
         }
       });
     }
-  }, [stream, muted, speakerMuted, hasActiveVideo, audioUnlockTick, onAutoplayBlocked]);
+  }, [stream, effectiveMuted, hasActiveVideo, audioUnlockTick, mediaTick, onAutoplayBlocked]);
 
   const showVideoElement = Boolean(stream && stream.getVideoTracks().length > 0 && hasActiveVideo);
   const initials = name
@@ -133,7 +137,7 @@ const VideoTilePlayer: React.FC<VideoTilePlayerProps> = ({
         autoPlay
         playsInline
         data-local={muted ? 'true' : 'false'}
-        muted={muted || speakerMuted}
+        muted={effectiveMuted}
         className={`w-full h-full ${screenSharing ? 'object-contain bg-slate-950' : 'object-cover'} ${
           showVideoElement ? 'opacity-100' : 'opacity-0 pointer-events-none absolute inset-0'
         }`}
@@ -242,11 +246,13 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
 
   const [messageInput, setMessageInput] = useState('');
   const [sendingMsg, setSendingMsg] = useState(false);
+  const [chatError, setChatError] = useState<string | null>(null);
   const [endingConfirm, setEndingConfirm] = useState(false);
   const [endingBusy, setEndingBusy] = useState(false);
   const [speakerMuted, setSpeakerMuted] = useState(false);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [audioUnlockTick, setAudioUnlockTick] = useState(0);
+  const [reconnectTick, setReconnectTick] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [floatingEmojis, setFloatingEmojis] = useState<
     { id: string; emoji: string; senderName: string; offsetPct: number }[]
@@ -255,6 +261,8 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
 
   const seenEmojiIdsRef = useRef<Set<string>>(new Set());
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const guestNameRef = useRef(guestName);
+  guestNameRef.current = guestName;
 
   const effectiveRole: 'host' | 'panelist' | 'viewer' = useMemo(() => {
     if (!devotional) return mode;
@@ -265,7 +273,7 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
 
   const mySessionId = useMemo(
     () => createUniqueSessionId(effectiveRole),
-    [effectiveRole]
+    [effectiveRole, reconnectTick]
   );
 
   const isLive = devotional?.status === 'En Vivo';
@@ -333,7 +341,9 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
   // Heartbeat presence while devotional is live
   useEffect(() => {
     if (!devotionalId || !isLive) return;
-    const cleanName = (isBroadcaster ? initialDisplayName : guestName).trim() || 'Invitado';
+
+    const getCleanName = () =>
+      (isBroadcaster ? initialDisplayName : guestNameRef.current).trim() || 'Invitado';
 
     const pushAlive = () => {
       void upsertDevotionalPresence({
@@ -341,7 +351,7 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
         sessionId: mySessionId,
         uid: isBroadcaster ? viewerUid : '',
         role: effectiveRole,
-        displayName: cleanName,
+        displayName: getCleanName(),
         active: true,
       });
     };
@@ -355,7 +365,7 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
         sessionId: mySessionId,
         uid: isBroadcaster ? viewerUid : '',
         role: effectiveRole,
-        displayName: cleanName,
+        displayName: getCleanName(),
         active: false,
       });
     };
@@ -366,7 +376,7 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
       window.removeEventListener('pagehide', handlePageHide);
       handlePageHide();
     };
-  }, [devotionalId, isLive, mySessionId, isBroadcaster, viewerUid, effectiveRole, initialDisplayName, guestName]);
+  }, [devotionalId, isLive, mySessionId, isBroadcaster, viewerUid, effectiveRole, initialDisplayName]);
 
   // WebRTC Audio / Video / Screen Share Engine
   const webrtc = useDevotionalWebRTC({
@@ -422,6 +432,7 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
   const handleSendEmoji = async (emoji: string) => {
     if (!isLive) return;
     setRoomError(null);
+    setChatError(null);
     try {
       await sendDevotionalMessageOrEmoji({
         devotionalId,
@@ -432,7 +443,9 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
         senderSessionId: mySessionId,
       });
     } catch (err) {
-      setRoomError(err instanceof Error ? err.message : 'No se pudo enviar la reacción.');
+      const msg = err instanceof Error ? err.message : 'No se pudo enviar la reacción.';
+      setChatError(msg);
+      setRoomError(msg);
     }
   };
 
@@ -441,6 +454,7 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
     if (!isLive || !messageInput.trim()) return;
     setSendingMsg(true);
     setRoomError(null);
+    setChatError(null);
     try {
       await sendDevotionalMessageOrEmoji({
         devotionalId,
@@ -452,7 +466,9 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
       });
       setMessageInput('');
     } catch (err) {
-      setRoomError(err instanceof Error ? err.message : 'No se pudo enviar el mensaje.');
+      const msg = err instanceof Error ? err.message : 'No se pudo enviar el mensaje.';
+      setChatError(msg);
+      setRoomError(msg);
     } finally {
       setSendingMsg(false);
     }
@@ -833,19 +849,36 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
         </div>
       )}
 
-      {(roomError || webrtc.mediaError) && (
-        <div className="p-3 rounded-lg border border-amber-200 bg-amber-50 text-xs text-amber-950 flex items-center justify-between gap-3">
-          <span>{roomError || webrtc.mediaError}</span>
-          <button
-            type="button"
-            onClick={() => {
-              setRoomError(null);
-              webrtc.clearMediaError();
-            }}
-            className="p-1 text-amber-700 hover:text-amber-950 cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
+      {(roomError || webrtc.mediaError || webrtc.connectionIssue) && (
+        <div className="p-3 rounded-lg border border-amber-200 bg-amber-50 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-3">
+          <span className="flex-1 min-w-[200px]">
+            {roomError || webrtc.mediaError || webrtc.connectionIssue}
+          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            {webrtc.connectionIssue && !isBroadcaster && (
+              <button
+                type="button"
+                onClick={() => {
+                  webrtc.clearConnectionIssue();
+                  setReconnectTick((n) => n + 1);
+                }}
+                className="px-3 py-1.5 text-xs font-semibold text-white bg-[#0B1136] hover:bg-blue-950 rounded-md cursor-pointer"
+              >
+                Reintentar audio y video
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setRoomError(null);
+                webrtc.clearMediaError();
+                webrtc.clearConnectionIssue();
+              }}
+              className="p-1 text-amber-700 hover:text-amber-950 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
       )}
 
@@ -904,7 +937,9 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
                       stream={media.stream}
                       muted={media.isLocal}
                       speakerMuted={speakerMuted}
+                      autoplayBlocked={autoplayBlocked}
                       audioUnlockTick={audioUnlockTick}
+                      mediaTick={webrtc.remoteMediaTick}
                       hasActiveVideo={media.hasActiveVideo}
                       name={stagePanelist.name}
                       subtitle={formatLeadershipLevelLabel(stagePanelist.level)}
@@ -930,7 +965,9 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
                           stream={media.stream}
                           muted={media.isLocal}
                           speakerMuted={speakerMuted}
+                          autoplayBlocked={autoplayBlocked}
                           audioUnlockTick={audioUnlockTick}
+                          mediaTick={webrtc.remoteMediaTick}
                           hasActiveVideo={media.hasActiveVideo}
                           name={p.name}
                           subtitle={formatLeadershipLevelLabel(p.level)}
@@ -965,7 +1002,9 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
                       stream={media.stream}
                       muted={media.isLocal}
                       speakerMuted={speakerMuted}
+                      autoplayBlocked={autoplayBlocked}
                       audioUnlockTick={audioUnlockTick}
+                      mediaTick={webrtc.remoteMediaTick}
                       hasActiveVideo={media.hasActiveVideo}
                       name={p.name}
                       subtitle={formatLeadershipLevelLabel(p.level)}
@@ -1099,6 +1138,18 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
                 </button>
               ))}
             </div>
+            {chatError && (
+              <div className="mt-1.5 p-2 rounded-md bg-red-50 border border-red-200 text-[11px] text-red-800 flex items-center justify-between gap-2">
+                <span className="truncate">{chatError}</span>
+                <button
+                  type="button"
+                  onClick={() => setChatError(null)}
+                  className="text-red-600 hover:text-red-900 shrink-0 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Messages Feed */}
