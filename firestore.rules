@@ -672,15 +672,97 @@ service cloud.firestore {
 
     function isDevotionalPanelist(devotionalId) {
       return isVerifiedUser() &&
-        exists(/databases/$(database)/documents/devotionals/$(devotionalId)) && (
-          get(/databases/$(database)/documents/devotionals/$(devotionalId)).data.hostUid == request.auth.uid ||
-          request.auth.uid in get(/databases/$(database)/documents/devotionals/$(devotionalId)).data.panelistUids
-        );
+        exists(/databases/$(database)/documents/devotionals/$(devotionalId)) &&
+        isDevotionalPanelistData(get(/databases/$(database)/documents/devotionals/$(devotionalId)).data);
+    }
+
+    function isDevotionalPanelistData(devData) {
+      return devData.hostUid == request.auth.uid ||
+        request.auth.uid in devData.panelistUids;
     }
 
     function isDevotionalLive(devotionalId) {
       return exists(/databases/$(database)/documents/devotionals/$(devotionalId)) &&
         get(/databases/$(database)/documents/devotionals/$(devotionalId)).data.status == 'En Vivo';
+    }
+
+    function canReadDevotionalRoomData(devData) {
+      return devData.status == 'En Vivo' || (
+        isVerifiedUser() && isDevotionalPanelistData(devData)
+      );
+    }
+
+    function canReadDevotionalRoom(devotionalId) {
+      return exists(/databases/$(database)/documents/devotionals/$(devotionalId)) &&
+        canReadDevotionalRoomData(get(/databases/$(database)/documents/devotionals/$(devotionalId)).data);
+    }
+
+    function canCreateDevotionalPresenceData(devData, data) {
+      return devData.status == 'En Vivo' && (
+        (data.role == 'viewer' && data.uid == '') ||
+        (
+          isVerifiedUser() &&
+          data.uid == request.auth.uid &&
+          (
+            (data.role == 'host' && devData.hostUid == request.auth.uid) ||
+            (data.role == 'panelist' && isDevotionalPanelistData(devData)) ||
+            data.role == 'viewer'
+          )
+        )
+      );
+    }
+
+    function canCreateDevotionalPresence(devotionalId, data) {
+      return exists(/databases/$(database)/documents/devotionals/$(devotionalId)) &&
+        canCreateDevotionalPresenceData(get(/databases/$(database)/documents/devotionals/$(devotionalId)).data, data);
+    }
+
+    function canPostDevotionalMessageData(devData, data) {
+      return devData.status == 'En Vivo' && (
+        data.kind == 'emoji' ||
+        !('allowViewerChat' in devData) ||
+        devData.allowViewerChat == true ||
+        (isVerifiedUser() && isDevotionalPanelistData(devData))
+      ) && (
+        data.senderRole == 'viewer' || (
+          isVerifiedUser() && (
+            (data.senderRole == 'host' && devData.hostUid == request.auth.uid) ||
+            (data.senderRole == 'panelist' && isDevotionalPanelistData(devData))
+          )
+        )
+      );
+    }
+
+    function canPostDevotionalMessage(devotionalId, data) {
+      return exists(/databases/$(database)/documents/devotionals/$(devotionalId)) &&
+        canPostDevotionalMessageData(get(/databases/$(database)/documents/devotionals/$(devotionalId)).data, data);
+    }
+
+    function canCreateDevotionalSignalData(devData, data) {
+      return devData.status == 'En Vivo' && (
+        (
+          data.fromRole == 'viewer' &&
+          data.kind in ['answer', 'ice'] &&
+          (
+            (!isSignedIn() && data.fromUid == '') ||
+            (isSignedIn() && data.fromUid == '') ||
+            (isVerifiedUser() && data.fromUid == request.auth.uid)
+          )
+        ) ||
+        (
+          isVerifiedUser() &&
+          data.fromUid == request.auth.uid &&
+          (
+            (data.fromRole == 'host' && devData.hostUid == request.auth.uid) ||
+            (data.fromRole == 'panelist' && isDevotionalPanelistData(devData))
+          )
+        )
+      );
+    }
+
+    function canCreateDevotionalSignal(devotionalId, data) {
+      return exists(/databases/$(database)/documents/devotionals/$(devotionalId)) &&
+        canCreateDevotionalSignalData(get(/databases/$(database)/documents/devotionals/$(devotionalId)).data, data);
     }
 
     function isValidVirtualDevotional(data) {
@@ -1688,12 +1770,8 @@ service cloud.firestore {
       allow delete: if isVerifiedUser() && isValidId(devotionalId) && existing().hostUid == request.auth.uid;
 
       match /panelists/{panelistUid} {
-        allow get: if isValidId(devotionalId) && isValidId(panelistUid) && (
-          isDevotionalLive(devotionalId) || isDevotionalPanelist(devotionalId)
-        );
-        allow list: if isValidId(devotionalId) && (
-          isDevotionalLive(devotionalId) || isDevotionalPanelist(devotionalId)
-        );
+        allow get: if isValidId(devotionalId) && isValidId(panelistUid) && canReadDevotionalRoom(devotionalId);
+        allow list: if isValidId(devotionalId) && canReadDevotionalRoom(devotionalId);
         allow create: if isVerifiedUser() &&
           isValidId(devotionalId) &&
           isValidId(panelistUid) &&
@@ -1722,29 +1800,13 @@ service cloud.firestore {
       }
 
       match /presence/{sessionId} {
-        allow get: if isValidId(devotionalId) && isValidSessionId(sessionId) && (
-          isDevotionalLive(devotionalId) || isDevotionalPanelist(devotionalId)
-        );
-        allow list: if isValidId(devotionalId) && (
-          isDevotionalLive(devotionalId) || isDevotionalPanelist(devotionalId)
-        );
+        allow get: if isValidId(devotionalId) && isValidSessionId(sessionId) && canReadDevotionalRoom(devotionalId);
+        allow list: if isValidId(devotionalId) && canReadDevotionalRoom(devotionalId);
         allow create: if isValidId(devotionalId) &&
           isValidSessionId(sessionId) &&
           isValidDevotionalPresence(incoming(), devotionalId, sessionId) &&
           incoming().updatedAt == request.time &&
-          isDevotionalLive(devotionalId) &&
-          (
-            (incoming().role == 'viewer' && incoming().uid == '') ||
-            (
-              isVerifiedUser() &&
-              incoming().uid == request.auth.uid &&
-              (
-                (incoming().role == 'host' && isDevotionalHost(devotionalId)) ||
-                (incoming().role == 'panelist' && isDevotionalPanelist(devotionalId)) ||
-                incoming().role == 'viewer'
-              )
-            )
-          );
+          canCreateDevotionalPresence(devotionalId, incoming());
         allow update: if isValidId(devotionalId) &&
           isValidSessionId(sessionId) &&
           isValidDevotionalPresence(incoming(), devotionalId, sessionId) &&
@@ -1764,72 +1826,29 @@ service cloud.firestore {
       }
 
       match /messages/{messageId} {
-        allow get: if isValidId(devotionalId) && isValidId(messageId) && (
-          isDevotionalLive(devotionalId) || isDevotionalPanelist(devotionalId)
-        );
-        allow list: if isValidId(devotionalId) && (
-          isDevotionalLive(devotionalId) || isDevotionalPanelist(devotionalId)
-        );
+        allow get: if isValidId(devotionalId) && isValidId(messageId) && canReadDevotionalRoom(devotionalId);
+        allow list: if isValidId(devotionalId) && canReadDevotionalRoom(devotionalId);
         allow create: if isValidId(devotionalId) &&
           isValidId(messageId) &&
           isValidDevotionalMessage(incoming(), devotionalId) &&
           incoming().createdAt == request.time &&
-          isDevotionalLive(devotionalId) &&
-          (
-            incoming().kind == 'emoji' ||
-            !('allowViewerChat' in get(/databases/$(database)/documents/devotionals/$(devotionalId)).data) ||
-            get(/databases/$(database)/documents/devotionals/$(devotionalId)).data.allowViewerChat == true ||
-            isDevotionalPanelist(devotionalId)
-          ) &&
-          (
-            incoming().senderRole == 'viewer' ||
-            (
-              isVerifiedUser() &&
-              (
-                (incoming().senderRole == 'host' && isDevotionalHost(devotionalId)) ||
-                (incoming().senderRole == 'panelist' && isDevotionalPanelist(devotionalId))
-              )
-            )
-          );
+          canPostDevotionalMessage(devotionalId, incoming());
         allow update: if false;
         allow delete: if isDevotionalHost(devotionalId);
       }
 
       match /signals/{signalId} {
-        allow get: if isValidId(devotionalId) && isValidId(signalId) && (
-          isDevotionalLive(devotionalId) || isDevotionalPanelist(devotionalId)
-        );
-        allow list: if isValidId(devotionalId) && (
-          isDevotionalLive(devotionalId) || isDevotionalPanelist(devotionalId)
-        );
+        allow get: if isValidId(devotionalId) && isValidId(signalId) && canReadDevotionalRoom(devotionalId);
+        allow list: if isValidId(devotionalId) && canReadDevotionalRoom(devotionalId);
         allow create: if isValidId(devotionalId) &&
           isValidId(signalId) &&
           isValidDevotionalSignal(incoming(), devotionalId) &&
           incoming().createdAt == request.time &&
-          isDevotionalLive(devotionalId) &&
-          (
-            (
-              incoming().fromRole == 'viewer' &&
-              incoming().kind in ['answer', 'ice'] &&
-              (
-                (!isSignedIn() && incoming().fromUid == '') ||
-                (isSignedIn() && incoming().fromUid == '') ||
-                (isVerifiedUser() && incoming().fromUid == request.auth.uid)
-              )
-            ) ||
-            (
-              isVerifiedUser() &&
-              incoming().fromUid == request.auth.uid &&
-              (
-                (incoming().fromRole == 'host' && isDevotionalHost(devotionalId)) ||
-                (incoming().fromRole == 'panelist' && isDevotionalPanelist(devotionalId))
-              )
-            )
-          );
+          canCreateDevotionalSignal(devotionalId, incoming());
         allow update: if false;
         allow delete: if isVerifiedUser() &&
           isValidId(devotionalId) &&
-          (isDevotionalHost(devotionalId) || existing().fromUid == request.auth.uid || isDevotionalPanelist(devotionalId));
+          (existing().fromUid == request.auth.uid || isDevotionalPanelist(devotionalId));
       }
     }
   }

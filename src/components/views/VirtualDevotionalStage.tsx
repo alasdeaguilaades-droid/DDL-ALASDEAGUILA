@@ -8,6 +8,7 @@ import {
   MicOff,
   MonitorOff,
   MonitorUp,
+  Play,
   Radio,
   Send,
   Settings2,
@@ -131,16 +132,16 @@ const VideoTilePlayer: React.FC<VideoTilePlayerProps> = ({
         isOnStage ? 'border-amber-400/90 ring-2 ring-amber-400/30' : 'border-slate-700/80'
       } ${large ? 'aspect-video min-h-[280px] sm:min-h-[380px] w-full' : 'aspect-video min-h-[170px] w-full'}`}
     >
-      {/* Hidden audio-capable video element even when camera off so remote mic still plays */}
+      {/* Unconditionally positioned video layer so overlay badges never clip or shift */}
       <video
         ref={videoRef}
         autoPlay
         playsInline
         data-local={muted ? 'true' : 'false'}
         muted={effectiveMuted}
-        className={`w-full h-full ${screenSharing ? 'object-contain bg-slate-950' : 'object-cover'} ${
-          showVideoElement ? 'opacity-100' : 'opacity-0 pointer-events-none absolute inset-0'
-        }`}
+        className={`absolute inset-0 w-full h-full ${
+          screenSharing ? 'object-contain bg-slate-950' : 'object-cover'
+        } ${showVideoElement ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
       />
 
       {!showVideoElement && (
@@ -254,12 +255,15 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
   const [audioUnlockTick, setAudioUnlockTick] = useState(0);
   const [reconnectTick, setReconnectTick] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [roomConfirmed, setRoomConfirmed] = useState(false);
+  const [viewerJoinedStream, setViewerJoinedStream] = useState<boolean>(() => mode !== 'viewer');
   const [floatingEmojis, setFloatingEmojis] = useState<
     { id: string; emoji: string; senderName: string; offsetPct: number }[]
   >([]);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const seenEmojiIdsRef = useRef<Set<string>>(new Set());
+  const emojiTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const guestNameRef = useRef(guestName);
   guestNameRef.current = guestName;
@@ -280,18 +284,22 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
   const isHost = effectiveRole === 'host';
   const isPanelist = effectiveRole === 'panelist';
   const isBroadcaster = isHost || isPanelist;
+  const waitingViewerClick = effectiveRole === 'viewer' && !viewerJoinedStream;
   const canSwapStage = Boolean(
     isLive && (isHost || (isPanelist && devotional?.allowPanelistSwap))
   );
 
-  // Subscribe to devotional room + panelists + presence + messages
+  // Subscribe to devotional room + panelists + presence + messages (gated on server-confirmed doc)
   useEffect(() => {
+    setRoomConfirmed(false);
+    setRoomError(null);
     const unsub = subscribeToDevotionalRoom({
       devotionalId,
       onDevotional: setDevotional,
       onPanelists: setPanelists,
       onPresence: setPresenceList,
       onMessages: setMessages,
+      onServerConfirmed: setRoomConfirmed,
       onError: (err) => setRoomError(err.message),
     });
     return () => unsub();
@@ -299,12 +307,19 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
 
   // Keep clock ticking for active presence threshold
   useEffect(() => {
-    const id = setInterval(() => setNowMs(Date.now()), 10000);
+    setNowMs(Date.now());
+  }, [presenceList.length]);
+
+  useEffect(() => {
+    const id = setInterval(() => setNowMs(Date.now()), 5000);
     return () => clearInterval(id);
   }, []);
 
   const activePresences = useMemo(
-    () => presenceList.filter((p) => nowMs - (p.lastSeenMs || 0) <= 50_000),
+    () =>
+      presenceList.filter(
+        (p) => (p.lastSeenMs || 0) > 0 && nowMs - (p.lastSeenMs || 0) <= 90_000
+      ),
     [presenceList, nowMs]
   );
 
@@ -338,9 +353,9 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
     };
   }, [activePresences, isLive, mySessionId, devotionalId, viewerUid, effectiveRole, guestName, nowMs]);
 
-  // Heartbeat presence while devotional is live
+  // Heartbeat presence while devotional is confirmed live on server
   useEffect(() => {
-    if (!devotionalId || !isLive) return;
+    if (!devotionalId || !isLive || !roomConfirmed) return;
 
     const getCleanName = () =>
       (isBroadcaster ? initialDisplayName : guestNameRef.current).trim() || 'Invitado';
@@ -353,6 +368,7 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
         role: effectiveRole,
         displayName: getCleanName(),
         active: true,
+        onError: (err) => setRoomError(err.message),
       });
     };
 
@@ -376,19 +392,28 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
       window.removeEventListener('pagehide', handlePageHide);
       handlePageHide();
     };
-  }, [devotionalId, isLive, mySessionId, isBroadcaster, viewerUid, effectiveRole, initialDisplayName]);
+  }, [devotionalId, isLive, roomConfirmed, mySessionId, isBroadcaster, viewerUid, effectiveRole, initialDisplayName]);
 
   // WebRTC Audio / Video / Screen Share Engine
   const webrtc = useDevotionalWebRTC({
     devotionalId,
-    isLive: Boolean(isLive),
+    isLive: Boolean(isLive && roomConfirmed),
     mySessionId,
     myUid: viewerUid,
     myRole: effectiveRole,
     activePresences,
   });
 
-  // Trigger floating religious emoji animations when new emoji messages arrive
+  // Clean up all pending floating emoji timers only on unmount
+  useEffect(() => {
+    const timers = emojiTimersRef.current;
+    return () => {
+      timers.forEach((timerId) => clearTimeout(timerId));
+      timers.clear();
+    };
+  }, []);
+
+  // Trigger floating religious emoji animations with independent timers per reaction
   useEffect(() => {
     const recentThreshold = Date.now() - 5000;
     const newBursts: { id: string; emoji: string; senderName: string; offsetPct: number }[] = [];
@@ -406,14 +431,17 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
       }
     }
     if (newBursts.length > 0) {
-      setFloatingEmojis((prev) => [...prev.slice(-10), ...newBursts]);
-      const timerId = setTimeout(() => {
-        const dropIds = new Set(newBursts.map((b) => b.id));
-        setFloatingEmojis((prev) => prev.filter((item) => !dropIds.has(item.id)));
-      }, 2800);
-      return () => clearTimeout(timerId);
+      setFloatingEmojis((prev) => [...prev.slice(-4), ...newBursts].slice(-6));
+      for (const burst of newBursts) {
+        const existingTimer = emojiTimersRef.current.get(burst.id);
+        if (existingTimer) clearTimeout(existingTimer);
+        const timerId = setTimeout(() => {
+          emojiTimersRef.current.delete(burst.id);
+          setFloatingEmojis((prev) => prev.filter((item) => item.id !== burst.id));
+        }, 2800);
+        emojiTimersRef.current.set(burst.id, timerId);
+      }
     }
-    return undefined;
   }, [messages]);
 
   useEffect(() => {
@@ -592,6 +620,7 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
   };
 
   const handleUnlockAudio = () => {
+    setViewerJoinedStream(true);
     setAutoplayBlocked(false);
     setSpeakerMuted(false);
     setAudioUnlockTick((n) => n + 1);
@@ -882,7 +911,7 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
         </div>
       )}
 
-      {autoplayBlocked && !speakerMuted && (
+      {autoplayBlocked && !speakerMuted && !waitingViewerClick && (
         <div className="p-3.5 rounded-xl border border-emerald-300 bg-emerald-50 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 text-xs text-emerald-950">
             <Volume2 className="w-4 h-4 text-emerald-700 shrink-0" />
@@ -907,6 +936,32 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
         {/* Stage + Controls */}
         <div className="xl:col-span-8 space-y-4">
           <div className="relative bg-slate-950 rounded-xl p-3 sm:p-4 border border-slate-800 space-y-3">
+            {/* Explicit centered Ver Ahora gate for viewers to unlock browser video & audio autoplay */}
+            {waitingViewerClick && (
+              <div className="absolute inset-0 z-30 rounded-xl bg-slate-950/80 backdrop-blur-[2px] flex flex-col items-center justify-center p-6 text-center gap-4">
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-bold bg-red-600 text-white rounded-md">
+                  <span className="w-2 h-2 rounded-full bg-white animate-pulse" />
+                  TRANSMISIÓN EN VIVO
+                </div>
+                <div className="space-y-1 max-w-md">
+                  <h3 className="text-base sm:text-lg font-bold text-white">
+                    {devotional.title}
+                  </h3>
+                  <p className="text-xs text-blue-200">
+                    Anfitrión: {devotional.hostName} · Presiona el botón para activar el video y audio en vivo.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleUnlockAudio}
+                  className="inline-flex items-center gap-2.5 px-7 py-3.5 text-sm font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 active:scale-[0.98] rounded-xl shadow-lg transition-all cursor-pointer"
+                >
+                  <Play className="w-5 h-5 fill-slate-950" />
+                  Ver Ahora
+                </button>
+              </div>
+            )}
+
             {/* Floating religious emoji reactions overlay */}
             {floatingEmojis.length > 0 && (
               <div
@@ -917,7 +972,7 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
                   <div
                     key={item.id}
                     style={{ left: `${item.offsetPct}%` }}
-                    className="absolute bottom-2 animate-bounce flex items-center gap-1 px-2 py-1 rounded-full bg-slate-900/75 border border-white/15 text-xs text-white shadow-lg"
+                    className="absolute bottom-3 animate-pulse flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-900/85 border border-white/20 text-xs text-white shadow-lg"
                   >
                     <span className="text-lg leading-none">{item.emoji}</span>
                     <span className="text-[10px] font-medium text-blue-100 max-w-[90px] truncate">
@@ -936,7 +991,7 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
                     <VideoTilePlayer
                       stream={media.stream}
                       muted={media.isLocal}
-                      speakerMuted={speakerMuted}
+                      speakerMuted={speakerMuted || waitingViewerClick}
                       autoplayBlocked={autoplayBlocked}
                       audioUnlockTick={audioUnlockTick}
                       mediaTick={webrtc.remoteMediaTick}
@@ -964,7 +1019,7 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
                           key={p.uid}
                           stream={media.stream}
                           muted={media.isLocal}
-                          speakerMuted={speakerMuted}
+                          speakerMuted={speakerMuted || waitingViewerClick}
                           autoplayBlocked={autoplayBlocked}
                           audioUnlockTick={audioUnlockTick}
                           mediaTick={webrtc.remoteMediaTick}
@@ -1001,7 +1056,7 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
                       key={p.uid}
                       stream={media.stream}
                       muted={media.isLocal}
-                      speakerMuted={speakerMuted}
+                      speakerMuted={speakerMuted || waitingViewerClick}
                       autoplayBlocked={autoplayBlocked}
                       audioUnlockTick={audioUnlockTick}
                       mediaTick={webrtc.remoteMediaTick}

@@ -3414,6 +3414,7 @@ export function subscribeToVisibleDevotionals(params: {
       (snapshot) => {
         liveMap.clear();
         for (const d of snapshot.docs) {
+          if (d.metadata.hasPendingWrites) continue;
           liveMap.set(d.id, { id: d.id, ...(d.data() as Omit<VirtualDevotional, 'id'>) });
         }
         emitMerged();
@@ -3428,6 +3429,7 @@ export function subscribeToVisibleDevotionals(params: {
       (snapshot) => {
         ownMap.clear();
         for (const d of snapshot.docs) {
+          if (d.metadata.hasPendingWrites) continue;
           ownMap.set(d.id, { id: d.id, ...(d.data() as Omit<VirtualDevotional, 'id'>) });
         }
         emitMerged();
@@ -3442,6 +3444,7 @@ export function subscribeToVisibleDevotionals(params: {
       (snapshot) => {
         panelMap.clear();
         for (const d of snapshot.docs) {
+          if (d.metadata.hasPendingWrites) continue;
           panelMap.set(d.id, { id: d.id, ...(d.data() as Omit<VirtualDevotional, 'id'>) });
         }
         emitMerged();
@@ -3461,113 +3464,178 @@ export function subscribeToDevotionalRoom(params: {
   onPanelists: (panelists: DevotionalPanelist[]) => void;
   onPresence: (presence: DevotionalPresence[]) => void;
   onMessages: (messages: DevotionalMessage[]) => void;
+  onServerConfirmed?: (confirmed: boolean) => void;
   onError?: (err: Error) => void;
 }): () => void {
-  const { devotionalId, onDevotional, onPanelists, onPresence, onMessages, onError } = params;
+  const {
+    devotionalId,
+    onDevotional,
+    onPanelists,
+    onPresence,
+    onMessages,
+    onServerConfirmed,
+    onError,
+  } = params;
 
-  const notifyErr = (err: unknown) => {
-    if (onError) {
-      onError(err instanceof Error ? err : new Error(String(err)));
-    }
+  const notifyErr = (err: unknown, prefix?: string) => {
+    if (!onError) return;
+    const baseMsg = err instanceof Error ? err.message : String(err);
+    onError(new Error(prefix ? `${prefix} ${baseMsg}` : baseMsg));
   };
 
-  const unsubs: Array<() => void> = [];
+  let disposed = false;
   let latestStatus: string = 'En Vivo';
+  let subListenersAttached = false;
+  let subUnsubs: Array<() => void> = [];
+  const retryTimers: Array<ReturnType<typeof setTimeout>> = [];
 
-  unsubs.push(
-    onSnapshot(
-      doc(db, 'devotionals', devotionalId),
-      (snap) => {
-        if (!snap.exists()) {
-          latestStatus = 'Finalizado';
-          onDevotional(null);
-        } else {
-          const data = snap.data() as Omit<VirtualDevotional, 'id'>;
-          latestStatus = data.status;
-          onDevotional({
-            id: snap.id,
-            ...data,
-          });
-        }
-      },
-      (err) => {
-        const msg = err instanceof Error ? err.message : String(err);
-        if (msg.toLowerCase().includes('permission')) {
-          notifyErr(new Error('Esta transmisión concluyó o ya no está disponible.'));
-        } else {
-          notifyErr(err);
-        }
-      }
-    )
-  );
+  const clearSubListeners = () => {
+    for (const t of retryTimers) clearTimeout(t);
+    retryTimers.length = 0;
+    for (const u of subUnsubs) u();
+    subUnsubs = [];
+    subListenersAttached = false;
+  };
 
-  unsubs.push(
-    onSnapshot(
-      query(collection(db, 'devotionals', devotionalId, 'panelists'), limit(30)),
-      (snap) => {
-        const list = snap.docs
-          .map((d) => ({
-            id: d.id,
-            ...(d.data() as Omit<DevotionalPanelist, 'id'>),
-          }))
-          .sort((a, b) => {
-            if (a.role !== b.role) return a.role === 'host' ? -1 : 1;
-            return a.name.localeCompare(b.name, 'es');
-          });
-        onPanelists(list);
-      },
-      (err) => {
-        const msg = err instanceof Error ? err.message : String(err);
-        if (latestStatus !== 'Finalizado' && !msg.toLowerCase().includes('permission')) {
-          notifyErr(err);
-        }
-      }
-    )
-  );
+  const subscribeWithRetry = (
+    label: string,
+    attachFn: (onSubErr: (err: unknown) => void) => () => void
+  ) => {
+    let attempts = 0;
+    let currentUnsub: (() => void) | null = null;
+    let active = true;
 
-  unsubs.push(
-    onSnapshot(
-      query(collection(db, 'devotionals', devotionalId, 'presence'), limit(250)),
-      (snap) => {
-        const list = snap.docs.map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<DevotionalPresence, 'id'>),
-        }));
-        onPresence(list);
-      },
-      (err) => {
+    const start = () => {
+      if (disposed || !active || latestStatus === 'Finalizado') return;
+      currentUnsub = attachFn((err) => {
+        if (disposed || !active) return;
         const msg = err instanceof Error ? err.message : String(err);
-        if (latestStatus !== 'Finalizado' && !msg.toLowerCase().includes('permission')) {
-          notifyErr(err);
+        if (latestStatus === 'Finalizado' && msg.toLowerCase().includes('permission')) {
+          return;
         }
-      }
-    )
-  );
+        if (msg.toLowerCase().includes('permission') && attempts < 2) {
+          attempts += 1;
+          currentUnsub?.();
+          currentUnsub = null;
+          const t = setTimeout(start, 600 * attempts);
+          retryTimers.push(t);
+          return;
+        }
+        notifyErr(err, label);
+      });
+    };
 
-  unsubs.push(
-    onSnapshot(
-      query(collection(db, 'devotionals', devotionalId, 'messages'), limit(300)),
-      (snap) => {
-        const list = snap.docs
-          .map((d) => ({
-            id: d.id,
-            ...(d.data() as Omit<DevotionalMessage, 'id'>),
-          }))
-          .sort((a, b) => (a.createdAtMs || 0) - (b.createdAtMs || 0) || a.id.localeCompare(b.id))
-          .slice(-80);
-        onMessages(list);
-      },
-      (err) => {
-        const msg = err instanceof Error ? err.message : String(err);
-        if (latestStatus !== 'Finalizado' || !msg.toLowerCase().includes('permission')) {
-          notifyErr(err);
-        }
+    start();
+    return () => {
+      active = false;
+      currentUnsub?.();
+      currentUnsub = null;
+    };
+  };
+
+  const attachSubcollectionListeners = () => {
+    if (disposed || subListenersAttached || latestStatus === 'Finalizado') return;
+    subListenersAttached = true;
+
+    subUnsubs.push(
+      subscribeWithRetry('[Panelistas]', (onSubErr) =>
+        onSnapshot(
+          query(collection(db, 'devotionals', devotionalId, 'panelists'), limit(30)),
+          (snap) => {
+            const list = snap.docs
+              .map((d) => ({
+                id: d.id,
+                ...(d.data() as Omit<DevotionalPanelist, 'id'>),
+              }))
+              .sort((a, b) => {
+                if (a.role !== b.role) return a.role === 'host' ? -1 : 1;
+                return a.name.localeCompare(b.name, 'es');
+              });
+            onPanelists(list);
+          },
+          onSubErr
+        )
+      )
+    );
+
+    subUnsubs.push(
+      subscribeWithRetry('[Presencia]', (onSubErr) =>
+        onSnapshot(
+          query(collection(db, 'devotionals', devotionalId, 'presence'), limit(250)),
+          (snap) => {
+            const list = snap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data() as Omit<DevotionalPresence, 'id'>),
+            }));
+            onPresence(list);
+          },
+          onSubErr
+        )
+      )
+    );
+
+    subUnsubs.push(
+      subscribeWithRetry('[Mensajes]', (onSubErr) =>
+        onSnapshot(
+          query(collection(db, 'devotionals', devotionalId, 'messages'), limit(300)),
+          (snap) => {
+            const list = snap.docs
+              .map((d) => ({
+                id: d.id,
+                ...(d.data() as Omit<DevotionalMessage, 'id'>),
+              }))
+              .sort((a, b) => (a.createdAtMs || 0) - (b.createdAtMs || 0) || a.id.localeCompare(b.id))
+              .slice(-80);
+            onMessages(list);
+          },
+          onSubErr
+        )
+      )
+    );
+  };
+
+  const docUnsub = onSnapshot(
+    doc(db, 'devotionals', devotionalId),
+    (snap) => {
+      if (!snap.exists()) {
+        latestStatus = 'Finalizado';
+        clearSubListeners();
+        onServerConfirmed?.(false);
+        onDevotional(null);
+        return;
       }
-    )
+
+      const data = snap.data() as Omit<VirtualDevotional, 'id'>;
+      latestStatus = data.status;
+      onDevotional({
+        id: snap.id,
+        ...data,
+      });
+
+      if (data.status === 'Finalizado') {
+        clearSubListeners();
+        onServerConfirmed?.(false);
+      } else if (!snap.metadata.hasPendingWrites && data.status === 'En Vivo') {
+        attachSubcollectionListeners();
+        onServerConfirmed?.(true);
+      }
+    },
+    (err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      clearSubListeners();
+      onServerConfirmed?.(false);
+      if (msg.toLowerCase().includes('permission')) {
+        notifyErr(new Error('Esta transmisión concluyó o ya no está disponible.'));
+      } else {
+        notifyErr(err, '[Sala]');
+      }
+    }
   );
 
   return () => {
-    for (const u of unsubs) u();
+    disposed = true;
+    docUnsub();
+    clearSubListeners();
   };
 }
 
@@ -3888,6 +3956,7 @@ export async function upsertDevotionalPresence(params: {
   role: 'host' | 'panelist' | 'viewer';
   displayName: string;
   active: boolean;
+  onError?: (err: Error) => void;
 }): Promise<void> {
   const ref = doc(db, 'devotionals', params.devotionalId, 'presence', params.sessionId);
   const cleanName = clampString(
@@ -3928,8 +3997,11 @@ export async function upsertDevotionalPresence(params: {
       lastSeenMs: Date.now(),
       updatedAt: serverTimestamp(),
     });
-  } catch {
-    // Presence heartbeat fails silently if session just ended
+  } catch (err) {
+    if (params.active && params.onError) {
+      const msg = err instanceof Error ? err.message : String(err);
+      params.onError(new Error(`[Registro de presencia] ${msg}`));
+    }
   }
 }
 

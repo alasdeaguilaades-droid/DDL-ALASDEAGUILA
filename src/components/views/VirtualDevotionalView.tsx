@@ -204,8 +204,8 @@ export const VirtualDevotionalView: React.FC<VirtualDevotionalViewProps> = ({
     }
   };
 
-  // If inside an active live devotional room
-  if (activeDevotional) {
+  // If inside an active live devotional room (wait until creation commit completes)
+  if (!starting && activeDevotional) {
     const mode: 'host' | 'panelist' | 'viewer' =
       activeDevotional.hostUid === leader.uid
         ? 'host'

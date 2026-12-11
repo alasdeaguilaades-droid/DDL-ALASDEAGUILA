@@ -73,6 +73,7 @@ interface PeerEntry {
   ignoreOffer: boolean;
   needsNegotiation: boolean;
   pendingIceRestart: boolean;
+  suppressNegotiation: boolean;
   iceRetryCount: number;
   disconnectTimer: ReturnType<typeof setTimeout> | null;
   pendingIce: RTCIceCandidateInit[];
@@ -292,7 +293,6 @@ export function useDevotionalWebRTC(params: {
     let streamIsNew = false;
     if (!targetStream) {
       targetStream = new MediaStream();
-      remoteStreamsRef.current.set(remoteSessionId, targetStream);
       streamIsNew = true;
     }
 
@@ -317,10 +317,11 @@ export function useDevotionalWebRTC(params: {
     track.onended = bumpTick;
 
     if (streamIsNew || trackListChanged) {
-      const stableStream = targetStream;
+      const nextStream = new MediaStream(targetStream.getTracks());
+      remoteStreamsRef.current.set(remoteSessionId, nextStream);
       setRemoteStreams((prev) => ({
         ...prev,
-        [remoteSessionId]: stableStream,
+        [remoteSessionId]: nextStream,
       }));
     }
     bumpTick();
@@ -362,6 +363,7 @@ export function useDevotionalWebRTC(params: {
         ignoreOffer: false,
         needsNegotiation: false,
         pendingIceRestart: false,
+        suppressNegotiation: false,
         iceRetryCount: 0,
         disconnectTimer: null,
         pendingIce: [],
@@ -459,6 +461,7 @@ export function useDevotionalWebRTC(params: {
         const initialVideo = initialStream?.getVideoTracks()[0] ?? null;
         const initialAudio = initialStream?.getAudioTracks()[0] ?? null;
 
+        entry.suppressNegotiation = true;
         pc.addTransceiver(initialVideo || 'video', {
           direction,
           ...(initialStream && initialVideo ? { streams: [initialStream] } : {}),
@@ -467,8 +470,12 @@ export function useDevotionalWebRTC(params: {
           direction,
           ...(initialStream && initialAudio ? { streams: [initialStream] } : {}),
         });
+        queueMicrotask(() => {
+          entry.suppressNegotiation = false;
+        });
 
         pc.onnegotiationneeded = () => {
+          if (entry.suppressNegotiation) return;
           const shouldInitiate =
             remoteRole === 'viewer' || mySessionId < remoteSessionId;
           if (shouldInitiate) {
