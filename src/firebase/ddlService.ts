@@ -7,7 +7,6 @@ import {
   getDocs,
   limit,
   onSnapshot,
-  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -3487,7 +3486,14 @@ export function subscribeToDevotionalRoom(params: {
           });
         }
       },
-      notifyErr
+      (err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.toLowerCase().includes('permission')) {
+          notifyErr(new Error('Esta transmisión concluyó o ya no está disponible.'));
+        } else {
+          notifyErr(err);
+        }
+      }
     )
   );
 
@@ -3506,7 +3512,9 @@ export function subscribeToDevotionalRoom(params: {
           });
         onPanelists(list);
       },
-      () => onPanelists([])
+      () => {
+        // Keep current panelists snapshot on transient permission close when stream ends
+      }
     )
   );
 
@@ -3520,27 +3528,31 @@ export function subscribeToDevotionalRoom(params: {
         }));
         onPresence(list);
       },
-      () => onPresence([])
+      () => {
+        // Keep current presence snapshot if stream just transitioned to Finalizado
+      }
     )
   );
 
   unsubs.push(
     onSnapshot(
-      query(
-        collection(db, 'devotionals', devotionalId, 'messages'),
-        orderBy('createdAtMs', 'desc'),
-        limit(80)
-      ),
+      query(collection(db, 'devotionals', devotionalId, 'messages'), limit(300)),
       (snap) => {
         const list = snap.docs
           .map((d) => ({
             id: d.id,
             ...(d.data() as Omit<DevotionalMessage, 'id'>),
           }))
-          .sort((a, b) => a.createdAtMs - b.createdAtMs);
+          .sort((a, b) => a.createdAtMs - b.createdAtMs)
+          .slice(-80);
         onMessages(list);
       },
-      () => onMessages([])
+      (err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!msg.toLowerCase().includes('permission')) {
+          notifyErr(err);
+        }
+      }
     )
   );
 

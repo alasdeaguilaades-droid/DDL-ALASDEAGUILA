@@ -1646,7 +1646,7 @@ service cloud.firestore {
     // 14. Virtual Devotional Webinar / Forum & Public Spectator Feed
     match /devotionals/{devotionalId} {
       allow get: if isValidId(devotionalId) && (
-        (resource != null && existing().status == 'En Vivo') ||
+        (resource != null && existing().status in ['En Vivo', 'Finalizado']) ||
         (
           isVerifiedUser() && (
             resource == null ||
@@ -1798,7 +1798,15 @@ service cloud.firestore {
           incoming().createdAt == request.time &&
           isDevotionalLive(devotionalId) &&
           (
-            (incoming().fromRole == 'viewer' && incoming().fromUid == '' && incoming().kind in ['answer', 'ice']) ||
+            (
+              incoming().fromRole == 'viewer' &&
+              incoming().kind in ['answer', 'ice'] &&
+              (
+                (!isSignedIn() && incoming().fromUid == '') ||
+                (isSignedIn() && incoming().fromUid == '') ||
+                (isVerifiedUser() && incoming().fromUid == request.auth.uid)
+              )
+            ) ||
             (
               isVerifiedUser() &&
               incoming().fromUid == request.auth.uid &&

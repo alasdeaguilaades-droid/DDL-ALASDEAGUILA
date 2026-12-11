@@ -1,13 +1,9 @@
 import JSZip from 'jszip';
-import * as pdfjsLib from 'pdfjs-dist';
-import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import {
   ParsedTeachingSlide,
   TeachingFileType,
   VALIDATION_LIMITS,
 } from '../types/ddl';
-
-pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 const MAX_SLIDE_DATA_URL_CHARS = 420_000;
 
@@ -68,6 +64,11 @@ async function parsePdfToSlides(
   file: File,
   onProgress?: (current: number, total: number) => void
 ): Promise<ParsedTeachingDocument> {
+  const [pdfjsLib, workerMod] = await Promise.all([
+    import('pdfjs-dist/legacy/build/pdf.mjs'),
+    import('pdfjs-dist/legacy/build/pdf.worker.min.mjs?url'),
+  ]);
+  pdfjsLib.GlobalWorkerOptions.workerSrc = workerMod.default;
   const buffer = await file.arrayBuffer();
   const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(buffer) });
   const pdf = await loadingTask.promise;

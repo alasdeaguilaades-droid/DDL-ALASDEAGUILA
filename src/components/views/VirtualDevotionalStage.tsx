@@ -48,29 +48,19 @@ interface VirtualDevotionalStageProps {
   onOpenManagePanelists?: () => void;
 }
 
-function getOrCreateTabSessionId(prefix: string): string {
-  const key = `ddl_devotional_session_${prefix}`;
-  try {
-    const existing = window.sessionStorage.getItem(key);
-    if (existing && /^[a-zA-Z0-9_-]{8,64}$/.test(existing)) {
-      return existing;
-    }
-    const raw =
-      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-        ? crypto.randomUUID().replace(/-/g, '')
-        : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`;
-    const next = `${prefix}_${raw}`.slice(0, 48);
-    window.sessionStorage.setItem(key, next);
-    return next;
-  } catch {
-    return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-  }
+function createUniqueSessionId(prefix: string): string {
+  const rand =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().replace(/-/g, '').slice(0, 16)
+      : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+  return `${prefix}_${rand}_${Date.now().toString(36)}`.slice(0, 48);
 }
 
 interface VideoTilePlayerProps {
   stream: MediaStream | null;
   muted: boolean;
   speakerMuted: boolean;
+  audioUnlockTick: number;
   hasActiveVideo: boolean;
   name: string;
   subtitle: string;
@@ -80,6 +70,7 @@ interface VideoTilePlayerProps {
   isOnStage: boolean;
   canSwap: boolean;
   large?: boolean;
+  onAutoplayBlocked?: () => void;
   onSwapToStage: () => void;
 }
 
@@ -87,6 +78,7 @@ const VideoTilePlayer: React.FC<VideoTilePlayerProps> = ({
   stream,
   muted,
   speakerMuted,
+  audioUnlockTick,
   hasActiveVideo,
   name,
   subtitle,
@@ -96,6 +88,7 @@ const VideoTilePlayer: React.FC<VideoTilePlayerProps> = ({
   isOnStage,
   canSwap,
   large = false,
+  onAutoplayBlocked,
   onSwapToStage,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -106,12 +99,19 @@ const VideoTilePlayer: React.FC<VideoTilePlayerProps> = ({
     if (el.srcObject !== stream) {
       el.srcObject = stream;
     }
+    const shouldMuteElement = muted || speakerMuted;
+    el.muted = shouldMuteElement;
+
     if (stream) {
       void el.play().catch(() => {
-        // Browser may require user gesture if audio unmuted
+        if (!shouldMuteElement) {
+          el.muted = true;
+          onAutoplayBlocked?.();
+          void el.play().catch(() => {});
+        }
       });
     }
-  }, [stream]);
+  }, [stream, muted, speakerMuted, hasActiveVideo, audioUnlockTick, onAutoplayBlocked]);
 
   const showVideoElement = Boolean(stream && stream.getVideoTracks().length > 0 && hasActiveVideo);
   const initials = name
@@ -132,6 +132,7 @@ const VideoTilePlayer: React.FC<VideoTilePlayerProps> = ({
         ref={videoRef}
         autoPlay
         playsInline
+        data-local={muted ? 'true' : 'false'}
         muted={muted || speakerMuted}
         className={`w-full h-full ${screenSharing ? 'object-contain bg-slate-950' : 'object-cover'} ${
           showVideoElement ? 'opacity-100' : 'opacity-0 pointer-events-none absolute inset-0'
@@ -244,6 +245,8 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
   const [endingConfirm, setEndingConfirm] = useState(false);
   const [endingBusy, setEndingBusy] = useState(false);
   const [speakerMuted, setSpeakerMuted] = useState(false);
+  const [autoplayBlocked, setAutoplayBlocked] = useState(false);
+  const [audioUnlockTick, setAudioUnlockTick] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [floatingEmojis, setFloatingEmojis] = useState<
     { id: string; emoji: string; senderName: string; offsetPct: number }[]
@@ -261,7 +264,7 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
   }, [devotional, viewerUid, mode]);
 
   const mySessionId = useMemo(
-    () => getOrCreateTabSessionId(effectiveRole),
+    () => createUniqueSessionId(effectiveRole),
     [effectiveRole]
   );
 
@@ -550,16 +553,38 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
         screenSharing: webrtc.screenSharing,
       };
     }
-    const remoteSid = p.sessionId || sessionByUid.get(p.uid) || '';
+    const activePresenceSid = sessionByUid.get(p.uid) || '';
+    const remoteSid =
+      (activePresenceSid && webrtc.remoteStreams[activePresenceSid] ? activePresenceSid : '') ||
+      (p.sessionId && webrtc.remoteStreams[p.sessionId] ? p.sessionId : '') ||
+      activePresenceSid ||
+      p.sessionId ||
+      '';
     const rStream = remoteSid ? webrtc.remoteStreams[remoteSid] ?? null : null;
-    const remoteVideoTracks = rStream ? rStream.getVideoTracks().filter((t) => t.readyState === 'live') : [];
+    const remoteVideoTracks = rStream
+      ? rStream.getVideoTracks().filter((t) => t.readyState === 'live')
+      : [];
+    const hasUnmutedVideoTrack = remoteVideoTracks.some((t) => !t.muted);
     return {
       stream: rStream,
       isLocal: false,
-      hasActiveVideo: (p.cameraOn || p.screenSharing) && remoteVideoTracks.length > 0,
+      hasActiveVideo:
+        remoteVideoTracks.length > 0 && (p.cameraOn || p.screenSharing || hasUnmutedVideoTrack),
       micOn: p.micOn,
       screenSharing: p.screenSharing,
     };
+  };
+
+  const handleUnlockAudio = () => {
+    setAutoplayBlocked(false);
+    setSpeakerMuted(false);
+    setAudioUnlockTick((n) => n + 1);
+    document.querySelectorAll('video').forEach((v) => {
+      if (v.dataset.local !== 'true') {
+        v.muted = false;
+        void v.play().catch(() => {});
+      }
+    });
   };
 
   if (!devotional) {
@@ -644,12 +669,22 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
 
           <button
             type="button"
-            onClick={() => setSpeakerMuted((prev) => !prev)}
+            onClick={() => {
+              if (speakerMuted || autoplayBlocked) {
+                handleUnlockAudio();
+              } else {
+                setSpeakerMuted(true);
+              }
+            }}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-white/10 hover:bg-white/20 text-white rounded-lg transition-colors cursor-pointer"
-            title={speakerMuted ? 'Activar sonido del seminario' : 'Silenciar sonido entrante'}
+            title={speakerMuted || autoplayBlocked ? 'Activar sonido del seminario' : 'Silenciar sonido entrante'}
           >
-            {speakerMuted ? <VolumeX className="w-4 h-4 text-amber-300" /> : <Volume2 className="w-4 h-4" />}
-            <span>{speakerMuted ? 'Sonido silenciado' : 'Audio activo'}</span>
+            {speakerMuted || autoplayBlocked ? (
+              <VolumeX className="w-4 h-4 text-amber-300" />
+            ) : (
+              <Volume2 className="w-4 h-4" />
+            )}
+            <span>{speakerMuted || autoplayBlocked ? 'Activar audio' : 'Audio activo'}</span>
           </button>
 
           {canSwapStage && (
@@ -814,6 +849,26 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
         </div>
       )}
 
+      {autoplayBlocked && !speakerMuted && (
+        <div className="p-3.5 rounded-xl border border-emerald-300 bg-emerald-50 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 text-xs text-emerald-950">
+            <Volume2 className="w-4 h-4 text-emerald-700 shrink-0" />
+            <span>
+              Tu navegador silenció el audio automático de la transmisión. Presiona el botón para
+              escuchar a los panelistas en vivo.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={handleUnlockAudio}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Volume2 className="w-4 h-4" />
+            Escuchar audio en vivo
+          </button>
+        </div>
+      )}
+
       {/* Main Split: Stage & Panelists + Live Reactions / Short Chat */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
         {/* Stage + Controls */}
@@ -849,6 +904,7 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
                       stream={media.stream}
                       muted={media.isLocal}
                       speakerMuted={speakerMuted}
+                      audioUnlockTick={audioUnlockTick}
                       hasActiveVideo={media.hasActiveVideo}
                       name={stagePanelist.name}
                       subtitle={formatLeadershipLevelLabel(stagePanelist.level)}
@@ -858,6 +914,7 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
                       isOnStage={true}
                       canSwap={false}
                       large={true}
+                      onAutoplayBlocked={() => setAutoplayBlocked(true)}
                       onSwapToStage={() => {}}
                     />
                   );
@@ -873,6 +930,7 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
                           stream={media.stream}
                           muted={media.isLocal}
                           speakerMuted={speakerMuted}
+                          audioUnlockTick={audioUnlockTick}
                           hasActiveVideo={media.hasActiveVideo}
                           name={p.name}
                           subtitle={formatLeadershipLevelLabel(p.level)}
@@ -881,6 +939,7 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
                           screenSharing={media.screenSharing}
                           isOnStage={false}
                           canSwap={canSwapStage}
+                          onAutoplayBlocked={() => setAutoplayBlocked(true)}
                           onSwapToStage={() => void handleSwapStage(p.uid, true)}
                         />
                       );
@@ -906,6 +965,7 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
                       stream={media.stream}
                       muted={media.isLocal}
                       speakerMuted={speakerMuted}
+                      audioUnlockTick={audioUnlockTick}
                       hasActiveVideo={media.hasActiveVideo}
                       name={p.name}
                       subtitle={formatLeadershipLevelLabel(p.level)}
@@ -915,6 +975,7 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
                       isOnStage={devotional.activeStageUid === p.uid}
                       canSwap={canSwapStage}
                       large={effectivePanelists.length === 1}
+                      onAutoplayBlocked={() => setAutoplayBlocked(true)}
                       onSwapToStage={() => void handleSwapStage(p.uid, true)}
                     />
                   );

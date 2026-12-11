@@ -11,7 +11,11 @@ const RTC_CONFIG: RTCConfiguration = {
   iceServers: [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun2.l.google.com:19302' },
+    { urls: 'stun:stun3.l.google.com:19302' },
+    { urls: 'stun:stun4.l.google.com:19302' },
   ],
+  iceCandidatePoolSize: 4,
 };
 
 function isFeatureBlockedByPolicy(feature: 'camera' | 'microphone'): boolean {
@@ -92,6 +96,8 @@ export function useDevotionalWebRTC(params: {
   const [localDisplayStream, setLocalDisplayStream] = useState<MediaStream | null>(null);
 
   const peersRef = useRef<Map<string, PeerEntry>>(new Map());
+  const remoteStreamsRef = useRef<Map<string, MediaStream>>(new Map());
+  const signalQueuesRef = useRef<Map<string, Promise<void>>>(new Map());
   const processedSignalsRef = useRef<Set<string>>(new Set());
   const activePresencesRef = useRef<DevotionalPresence[]>(activePresences);
   activePresencesRef.current = activePresences;
@@ -120,7 +126,7 @@ export function useDevotionalWebRTC(params: {
     [activePresences, mySessionId]
   );
 
-  const rebuildLocalDisplayStream = useCallback(() => {
+  const getCurrentCombinedStream = useCallback((): MediaStream | null => {
     const tracks: MediaStreamTrack[] = [];
     const screenVideo = screenStreamRef.current?.getVideoTracks()[0];
     const camVideo = cameraStreamRef.current?.getVideoTracks()[0];
@@ -139,14 +145,15 @@ export function useDevotionalWebRTC(params: {
       tracks.push(screenAudio);
     }
 
-    if (tracks.length === 0) {
-      setLocalDisplayStream(null);
-      return null;
-    }
-    const combined = new MediaStream(tracks);
+    if (tracks.length === 0) return null;
+    return new MediaStream(tracks);
+  }, []);
+
+  const rebuildLocalDisplayStream = useCallback(() => {
+    const combined = getCurrentCombinedStream();
     setLocalDisplayStream(combined);
     return combined;
-  }, []);
+  }, [getCurrentCombinedStream]);
 
   const syncTrackToPeer = useCallback((entry: PeerEntry, stream: MediaStream | null) => {
     const pc = entry.pc;
@@ -197,14 +204,14 @@ export function useDevotionalWebRTC(params: {
     [syncTrackToPeer]
   );
 
-  const renegotiatePeer = useCallback(async (entry: PeerEntry) => {
+  const renegotiatePeer = useCallback(async (entry: PeerEntry, iceRestart: boolean = false) => {
     const activeDevId = devotionalIdRef.current;
     if (!activeDevId || entry.pc.signalingState === 'closed') return;
     if (entry.pc.signalingState !== 'stable' || entry.makingOffer) return;
 
     try {
       entry.makingOffer = true;
-      const offer = await entry.pc.createOffer();
+      const offer = await entry.pc.createOffer(iceRestart ? { iceRestart: true } : undefined);
       if (entry.pc.signalingState !== 'stable') return;
       await entry.pc.setLocalDescription(offer);
       await sendDevotionalSignal({
@@ -222,6 +229,37 @@ export function useDevotionalWebRTC(params: {
       entry.makingOffer = false;
     }
   }, [mySessionId]);
+
+  const publishMergedRemoteTrack = useCallback((remoteSessionId: string, track: MediaStreamTrack) => {
+    let targetStream = remoteStreamsRef.current.get(remoteSessionId);
+    if (!targetStream) {
+      targetStream = new MediaStream();
+      remoteStreamsRef.current.set(remoteSessionId, targetStream);
+    }
+
+    for (const existing of targetStream.getTracks()) {
+      if (existing.kind === track.kind && existing.id !== track.id) {
+        targetStream.removeTrack(existing);
+      }
+    }
+    if (!targetStream.getTracks().some((t) => t.id === track.id)) {
+      targetStream.addTrack(track);
+    }
+
+    const emitSnapshot = () => {
+      const current = remoteStreamsRef.current.get(remoteSessionId);
+      if (!current) return;
+      setRemoteStreams((prev) => ({
+        ...prev,
+        [remoteSessionId]: new MediaStream(current.getTracks()),
+      }));
+    };
+
+    track.onunmute = emitSnapshot;
+    track.onmute = emitSnapshot;
+    track.onended = emitSnapshot;
+    emitSnapshot();
+  }, []);
 
   const createPeerEntry = useCallback(
     (remoteSessionId: string, remoteRole: 'host' | 'panelist' | 'viewer'): PeerEntry => {
@@ -255,15 +293,23 @@ export function useDevotionalWebRTC(params: {
       };
 
       pc.ontrack = (ev) => {
-        const incomingStream = ev.streams[0] || new MediaStream([ev.track]);
-        setRemoteStreams((prev) => ({
-          ...prev,
-          [remoteSessionId]: incomingStream,
-        }));
+        if (ev.track) {
+          publishMergedRemoteTrack(remoteSessionId, ev.track);
+        }
+        if (ev.streams[0]) {
+          for (const tr of ev.streams[0].getTracks()) {
+            publishMergedRemoteTrack(remoteSessionId, tr);
+          }
+        }
       };
 
       pc.onconnectionstatechange = () => {
-        if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+        if (pc.connectionState === 'failed') {
+          if (myRoleRef.current === 'host' || myRoleRef.current === 'panelist') {
+            void renegotiatePeer(entry, true);
+          }
+        } else if (pc.connectionState === 'closed') {
+          remoteStreamsRef.current.delete(remoteSessionId);
           setRemoteStreams((prev) => {
             if (!(remoteSessionId in prev)) return prev;
             const next = { ...prev };
@@ -274,26 +320,11 @@ export function useDevotionalWebRTC(params: {
       };
 
       if (myRoleRef.current === 'host' || myRoleRef.current === 'panelist') {
-        const currentStream =
-          screenStreamRef.current || cameraStreamRef.current
-            ? new MediaStream([
-                ...(screenStreamRef.current?.getVideoTracks() ||
-                  cameraStreamRef.current?.getVideoTracks() ||
-                  []),
-                ...(cameraStreamRef.current?.getAudioTracks() ||
-                  screenStreamRef.current?.getAudioTracks() ||
-                  []),
-              ])
-            : null;
-        if (currentStream && currentStream.getTracks().length > 0) {
-          for (const tr of currentStream.getTracks()) {
-            pc.addTrack(tr, currentStream);
-          }
-        } else {
-          // Always ensure recv/send transceivers exist so late screen/cam shares negotiate smoothly
-          pc.addTransceiver('video', { direction: remoteRole === 'viewer' ? 'sendonly' : 'sendrecv' });
-          pc.addTransceiver('audio', { direction: remoteRole === 'viewer' ? 'sendonly' : 'sendrecv' });
-        }
+        const direction: RTCRtpTransceiverDirection =
+          remoteRole === 'viewer' ? 'sendonly' : 'sendrecv';
+        pc.addTransceiver('video', { direction });
+        pc.addTransceiver('audio', { direction });
+        syncTrackToPeer(entry, getCurrentCombinedStream());
 
         pc.onnegotiationneeded = () => {
           const shouldInitiate =
@@ -307,7 +338,7 @@ export function useDevotionalWebRTC(params: {
       peersRef.current.set(remoteSessionId, entry);
       return entry;
     },
-    [mySessionId, renegotiatePeer]
+    [mySessionId, renegotiatePeer, publishMergedRemoteTrack, syncTrackToPeer, getCurrentCombinedStream]
   );
 
   const closeAllPeers = useCallback(() => {
@@ -319,6 +350,8 @@ export function useDevotionalWebRTC(params: {
       }
     });
     peersRef.current.clear();
+    remoteStreamsRef.current.clear();
+    signalQueuesRef.current.clear();
     processedSignalsRef.current.clear();
     setRemoteStreams({});
   }, []);
@@ -366,6 +399,7 @@ export function useDevotionalWebRTC(params: {
         if (!activeIds.has(sid)) {
           entry.pc.close();
           peersRef.current.delete(sid);
+          remoteStreamsRef.current.delete(sid);
           setRemoteStreams((prev) => {
             const next = { ...prev };
             delete next[sid];
@@ -385,6 +419,7 @@ export function useDevotionalWebRTC(params: {
       if (!desiredPeers.has(sid)) {
         entry.pc.close();
         peersRef.current.delete(sid);
+        remoteStreamsRef.current.delete(sid);
         setRemoteStreams((prev) => {
           const next = { ...prev };
           delete next[sid];
@@ -489,7 +524,12 @@ export function useDevotionalWebRTC(params: {
       devotionalId,
       mySessionId,
       onSignal: (sig) => {
-        void handleSignal(sig);
+        const key = sig.fromSessionId;
+        const prevQueue = signalQueuesRef.current.get(key) || Promise.resolve();
+        const nextQueue = prevQueue
+          .then(() => handleSignal(sig))
+          .catch(() => {});
+        signalQueuesRef.current.set(key, nextQueue);
       },
     });
 
