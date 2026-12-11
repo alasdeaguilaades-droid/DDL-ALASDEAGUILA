@@ -4,8 +4,10 @@ import {
   ArrowLeftRight,
   Columns2,
   LayoutGrid,
+  Maximize2,
   Mic,
   MicOff,
+  Minimize2,
   MonitorOff,
   MonitorUp,
   Play,
@@ -73,9 +75,52 @@ interface VideoTilePlayerProps {
   isOnStage: boolean;
   canSwap: boolean;
   large?: boolean;
+  fullscreenFit?: boolean;
   onAutoplayBlocked?: () => void;
   onSwapToStage: () => void;
 }
+
+interface HiddenRemoteAudioPlayerProps {
+  stream: MediaStream | null;
+  speakerMuted: boolean;
+  autoplayBlocked: boolean;
+  audioUnlockTick: number;
+  mediaTick?: number;
+  onAutoplayBlocked?: () => void;
+}
+
+const HiddenRemoteAudioPlayer: React.FC<HiddenRemoteAudioPlayerProps> = ({
+  stream,
+  speakerMuted,
+  autoplayBlocked,
+  audioUnlockTick,
+  mediaTick = 0,
+  onAutoplayBlocked,
+}) => {
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const effectiveMuted = speakerMuted || autoplayBlocked;
+
+  useEffect(() => {
+    const el = audioRef.current;
+    if (!el) return;
+    if (el.srcObject !== stream) {
+      el.srcObject = stream;
+    }
+    el.muted = effectiveMuted;
+
+    if (stream && stream.getAudioTracks().length > 0) {
+      void el.play().catch(() => {
+        if (!effectiveMuted) {
+          el.muted = true;
+          onAutoplayBlocked?.();
+          void el.play().catch(() => {});
+        }
+      });
+    }
+  }, [stream, effectiveMuted, audioUnlockTick, mediaTick, onAutoplayBlocked]);
+
+  return <audio ref={audioRef} autoPlay playsInline muted={effectiveMuted} className="hidden" />;
+};
 
 const VideoTilePlayer: React.FC<VideoTilePlayerProps> = ({
   stream,
@@ -93,6 +138,7 @@ const VideoTilePlayer: React.FC<VideoTilePlayerProps> = ({
   isOnStage,
   canSwap,
   large = false,
+  fullscreenFit = false,
   onAutoplayBlocked,
   onSwapToStage,
 }) => {
@@ -129,8 +175,14 @@ const VideoTilePlayer: React.FC<VideoTilePlayerProps> = ({
   return (
     <div
       className={`relative rounded-xl overflow-hidden bg-[#080D2B] border transition-colors flex flex-col justify-between ${
-        isOnStage ? 'border-amber-400/90 ring-2 ring-amber-400/30' : 'border-slate-700/80'
-      } ${large ? 'aspect-video min-h-[280px] sm:min-h-[380px] w-full' : 'aspect-video min-h-[170px] w-full'}`}
+        isOnStage ? 'border-emerald-500 ring-2 ring-emerald-500/35' : 'border-slate-700/80'
+      } ${
+        fullscreenFit
+          ? 'aspect-video w-full flex-1 min-h-0 max-h-[calc(100vh-110px)] mx-auto'
+          : large
+            ? 'aspect-video min-h-[280px] sm:min-h-[380px] w-full'
+            : 'aspect-video min-h-[170px] w-full'
+      }`}
     >
       {/* Unconditionally positioned video layer so overlay badges never clip or shift */}
       <video
@@ -179,7 +231,7 @@ const VideoTilePlayer: React.FC<VideoTilePlayerProps> = ({
             </span>
           )}
           {isOnStage && (
-            <span className="px-2 py-0.5 text-[10px] font-semibold bg-white/15 text-amber-200 border border-amber-300/40 rounded-md">
+            <span className="px-2 py-0.5 text-[10px] font-semibold bg-emerald-500/20 text-emerald-200 border border-emerald-400/40 rounded-md">
               En Escenario
             </span>
           )}
@@ -257,6 +309,8 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [roomConfirmed, setRoomConfirmed] = useState(false);
   const [viewerJoinedStream, setViewerJoinedStream] = useState<boolean>(() => mode !== 'viewer');
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [pseudoFullscreen, setPseudoFullscreen] = useState(false);
   const [floatingEmojis, setFloatingEmojis] = useState<
     { id: string; emoji: string; senderName: string; offsetPct: number }[]
   >([]);
@@ -265,6 +319,7 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
   const seenEmojiIdsRef = useRef<Set<string>>(new Set());
   const emojiTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const stageContainerRef = useRef<HTMLDivElement | null>(null);
   const guestNameRef = useRef(guestName);
   guestNameRef.current = guestName;
 
@@ -285,9 +340,42 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
   const isPanelist = effectiveRole === 'panelist';
   const isBroadcaster = isHost || isPanelist;
   const waitingViewerClick = effectiveRole === 'viewer' && !viewerJoinedStream;
+  const isViewerFullscreen = effectiveRole === 'viewer' && (isFullscreen || pseudoFullscreen);
   const canSwapStage = Boolean(
     isLive && (isHost || (isPanelist && devotional?.allowPanelistSwap))
   );
+
+  // Sync native browser fullscreen state (including Escape exit)
+  useEffect(() => {
+    const syncFullscreen = () => {
+      const doc = document as Document & { webkitFullscreenElement?: Element | null };
+      const fsEl = doc.fullscreenElement || doc.webkitFullscreenElement || null;
+      setIsFullscreen(Boolean(fsEl));
+    };
+    document.addEventListener('fullscreenchange', syncFullscreen);
+    document.addEventListener('webkitfullscreenchange', syncFullscreen);
+    return () => {
+      document.removeEventListener('fullscreenchange', syncFullscreen);
+      document.removeEventListener('webkitfullscreenchange', syncFullscreen);
+    };
+  }, []);
+
+  // Support Escape key and scroll lock in fallback fullscreen mode
+  useEffect(() => {
+    if (!pseudoFullscreen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPseudoFullscreen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [pseudoFullscreen]);
 
   // Subscribe to devotional room + panelists + presence + messages (gated on server-confirmed doc)
   useEffect(() => {
@@ -624,12 +712,63 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
     setAutoplayBlocked(false);
     setSpeakerMuted(false);
     setAudioUnlockTick((n) => n + 1);
-    document.querySelectorAll('video').forEach((v) => {
-      if (v.dataset.local !== 'true') {
-        v.muted = false;
-        void v.play().catch(() => {});
+    document.querySelectorAll('video, audio').forEach((mediaEl) => {
+      const el = mediaEl as HTMLMediaElement;
+      if (el.dataset.local !== 'true') {
+        el.muted = false;
+        void el.play().catch(() => {});
       }
     });
+  };
+
+  const handleToggleFullscreen = async () => {
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    const currentFsEl = doc.fullscreenElement || doc.webkitFullscreenElement || null;
+    if (currentFsEl) {
+      try {
+        if (doc.exitFullscreen) {
+          await doc.exitFullscreen();
+        } else if (doc.webkitExitFullscreen) {
+          await doc.webkitExitFullscreen();
+        }
+      } catch {
+        // Ignore fullscreen exit rejection
+      }
+      setIsFullscreen(false);
+      setPseudoFullscreen(false);
+      return;
+    }
+
+    if (pseudoFullscreen) {
+      setPseudoFullscreen(false);
+      return;
+    }
+
+    const container = stageContainerRef.current as (HTMLDivElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    }) | null;
+
+    if (container) {
+      try {
+        if (container.requestFullscreen) {
+          await container.requestFullscreen();
+          setIsFullscreen(true);
+          return;
+        }
+        if (container.webkitRequestFullscreen) {
+          await container.webkitRequestFullscreen();
+          setIsFullscreen(true);
+          return;
+        }
+      } catch {
+        // Fallback for iOS Safari / restricted iframe environments
+      }
+    }
+
+    setPseudoFullscreen(true);
   };
 
   if (!devotional) {
@@ -731,6 +870,22 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
             )}
             <span>{speakerMuted || autoplayBlocked ? 'Activar audio' : 'Audio activo'}</span>
           </button>
+
+          {effectiveRole === 'viewer' && (
+            <button
+              type="button"
+              onClick={() => void handleToggleFullscreen()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              title={isViewerFullscreen ? 'Salir de pantalla completa' : 'Ver transmisión en pantalla completa'}
+            >
+              {isViewerFullscreen ? (
+                <Minimize2 className="w-4 h-4" />
+              ) : (
+                <Maximize2 className="w-4 h-4" />
+              )}
+              <span>{isViewerFullscreen ? 'Salir pantalla completa' : 'Pantalla completa'}</span>
+            </button>
+          )}
 
           {canSwapStage && (
             <div className="inline-flex rounded-lg bg-white/10 p-0.5">
@@ -935,7 +1090,16 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
         {/* Stage + Controls */}
         <div className="xl:col-span-8 space-y-4">
-          <div className="relative bg-slate-950 rounded-xl p-3 sm:p-4 border border-slate-800 space-y-3">
+          <div
+            ref={stageContainerRef}
+            className={
+              pseudoFullscreen
+                ? 'fixed inset-0 z-50 bg-slate-950 p-3 sm:p-5 border-2 border-emerald-500 flex flex-col justify-center gap-3 overflow-y-auto'
+                : isFullscreen
+                  ? 'relative bg-slate-950 p-3 sm:p-6 border-2 border-emerald-500 flex flex-col justify-center gap-3 w-full h-full overflow-y-auto'
+                  : 'relative bg-slate-950 rounded-xl p-3 sm:p-4 border-2 border-emerald-500/85 space-y-3'
+            }
+          >
             {/* Explicit centered Ver Ahora gate for viewers to unlock browser video & audio autoplay */}
             {waitingViewerClick && (
               <div className="absolute inset-0 z-30 rounded-xl bg-slate-950/80 backdrop-blur-[2px] flex flex-col items-center justify-center p-6 text-center gap-4">
@@ -954,9 +1118,9 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
                 <button
                   type="button"
                   onClick={handleUnlockAudio}
-                  className="inline-flex items-center gap-2.5 px-7 py-3.5 text-sm font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 active:scale-[0.98] rounded-xl shadow-lg transition-all cursor-pointer"
+                  className="inline-flex items-center gap-2.5 px-7 py-3.5 text-sm font-bold text-white bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] rounded-xl shadow-lg transition-all cursor-pointer"
                 >
-                  <Play className="w-5 h-5 fill-slate-950" />
+                  <Play className="w-5 h-5 fill-white" />
                   Ver Ahora
                 </button>
               </div>
@@ -983,7 +1147,130 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
               </div>
             )}
 
-            {devotional.stageMode === 'spotlight' && stagePanelist ? (
+            {effectiveRole === 'viewer' ? (
+              <>
+                {stagePanelist && (() => {
+                  const media = getStreamForPanelist(stagePanelist);
+                  return (
+                    <VideoTilePlayer
+                      stream={media.stream}
+                      muted={media.isLocal}
+                      speakerMuted={speakerMuted || waitingViewerClick}
+                      autoplayBlocked={autoplayBlocked}
+                      audioUnlockTick={audioUnlockTick}
+                      mediaTick={webrtc.remoteMediaTick}
+                      hasActiveVideo={media.hasActiveVideo}
+                      name={stagePanelist.name}
+                      subtitle={formatLeadershipLevelLabel(stagePanelist.level)}
+                      role={stagePanelist.role}
+                      micOn={media.micOn}
+                      screenSharing={media.screenSharing}
+                      isOnStage={true}
+                      canSwap={false}
+                      large={true}
+                      fullscreenFit={isViewerFullscreen}
+                      onAutoplayBlocked={() => setAutoplayBlocked(true)}
+                      onSwapToStage={() => {}}
+                    />
+                  );
+                })()}
+
+                {/* Keep background panelist audio playing while keeping their UI compact */}
+                {secondaryPanelists.map((p) => {
+                  const media = getStreamForPanelist(p);
+                  if (media.isLocal) return null;
+                  return (
+                    <HiddenRemoteAudioPlayer
+                      key={`audio-${p.uid}`}
+                      stream={media.stream}
+                      speakerMuted={speakerMuted || waitingViewerClick}
+                      autoplayBlocked={autoplayBlocked}
+                      audioUnlockTick={audioUnlockTick}
+                      mediaTick={webrtc.remoteMediaTick}
+                      onAutoplayBlocked={() => setAutoplayBlocked(true)}
+                    />
+                  );
+                })}
+
+                {(secondaryPanelists.length > 0 || !waitingViewerClick) && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                      {secondaryPanelists.length > 0 && (
+                        <>
+                          <span className="text-[11px] font-medium text-slate-400 mr-0.5">
+                            En sala:
+                          </span>
+                          {secondaryPanelists.map((p) => {
+                            const media = getStreamForPanelist(p);
+                            return (
+                              <span
+                                key={p.uid}
+                                className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-slate-900/90 border border-slate-800 text-[11px] text-slate-200"
+                                title={`${p.role === 'host' ? 'Anfitrión' : 'Panelista'}: ${p.name}`}
+                              >
+                                {media.micOn ? (
+                                  <Mic className="w-3 h-3 text-emerald-400 shrink-0" />
+                                ) : (
+                                  <MicOff className="w-3 h-3 text-slate-500 shrink-0" />
+                                )}
+                                <span className="text-[10px] font-semibold text-emerald-300">
+                                  {p.role === 'host' ? 'Anfitrión' : 'Panelista'}
+                                </span>
+                                <span className="font-medium text-white truncate max-w-[160px]">
+                                  {p.name}
+                                </span>
+                              </span>
+                            );
+                          })}
+                        </>
+                      )}
+                    </div>
+
+                    {!waitingViewerClick && (
+                      <div className="flex items-center gap-2 ml-auto shrink-0">
+                        {isViewerFullscreen && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (speakerMuted || autoplayBlocked) {
+                                handleUnlockAudio();
+                              } else {
+                                setSpeakerMuted(true);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-white rounded-lg transition-colors cursor-pointer"
+                          >
+                            {speakerMuted || autoplayBlocked ? (
+                              <VolumeX className="w-3.5 h-3.5 text-amber-300" />
+                            ) : (
+                              <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
+                            )}
+                            <span>{speakerMuted || autoplayBlocked ? 'Activar audio' : 'Audio activo'}</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleFullscreen()}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg transition-colors cursor-pointer"
+                          title={
+                            isViewerFullscreen
+                              ? 'Salir de pantalla completa'
+                              : 'Ver transmisión en pantalla completa'
+                          }
+                        >
+                          {isViewerFullscreen ? (
+                            <Minimize2 className="w-3.5 h-3.5" />
+                          ) : (
+                            <Maximize2 className="w-3.5 h-3.5" />
+                          )}
+                          <span>{isViewerFullscreen ? 'Salir de pantalla completa' : 'Pantalla completa'}</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
+            ) : devotional.stageMode === 'spotlight' && stagePanelist ? (
               <>
                 {(() => {
                   const media = getStreamForPanelist(stagePanelist);
