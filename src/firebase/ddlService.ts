@@ -2953,6 +2953,7 @@ export async function saveTeachingDeck(params: {
   slides: ParsedTeachingSlide[];
   status?: TeachingStatus;
   allowDiscipleDraw?: boolean;
+  boardZoom?: number;
 }): Promise<string> {
   const {
     host,
@@ -2960,7 +2961,12 @@ export async function saveTeachingDeck(params: {
     slides,
     status = 'Preparada',
     allowDiscipleDraw = false,
+    boardZoom,
   } = params;
+  const resolvedBoardZoom =
+    typeof boardZoom === 'number' && Number.isFinite(boardZoom)
+      ? Math.max(50, Math.min(250, Math.round(boardZoom)))
+      : 100;
 
   const teachingId =
     params.teachingId && VALIDATION_LIMITS.ID_REGEX.test(params.teachingId)
@@ -3010,6 +3016,12 @@ export async function saveTeachingDeck(params: {
         currentSlideIndex: 0,
         totalSlides: effectiveSlides.length,
         allowDiscipleDraw,
+        boardZoom:
+          typeof boardZoom === 'number' && Number.isFinite(boardZoom)
+            ? resolvedBoardZoom
+            : typeof existingData.boardZoom === 'number'
+              ? Math.max(50, Math.min(250, Math.round(existingData.boardZoom)))
+              : 100,
         pointerVisible: false,
         pointerX: 0.5,
         pointerY: 0.5,
@@ -3028,6 +3040,7 @@ export async function saveTeachingDeck(params: {
         currentSlideIndex: 0,
         totalSlides: effectiveSlides.length,
         allowDiscipleDraw,
+        boardZoom: resolvedBoardZoom,
         pointerVisible: false,
         pointerX: 0.5,
         pointerY: 0.5,
@@ -3101,6 +3114,7 @@ export async function startTeachingAndNotifyDownline(params: {
   downlineMembers: NetworkMember[];
   monthKey: string;
   allowDiscipleDraw?: boolean;
+  boardZoom?: number;
 }): Promise<{ teachingId: string; notifiedCount: number }> {
   const {
     host,
@@ -3110,6 +3124,7 @@ export async function startTeachingAndNotifyDownline(params: {
     downlineMembers,
     monthKey,
     allowDiscipleDraw = false,
+    boardZoom,
   } = params;
 
   const cleanTitle = clampString(
@@ -3136,6 +3151,7 @@ export async function startTeachingAndNotifyDownline(params: {
     slides,
     status: 'En Vivo',
     allowDiscipleDraw,
+    boardZoom,
   });
 
   const teachingRef = doc(db, 'teachings', resolvedId);
@@ -3219,6 +3235,7 @@ export async function updateTeachingLiveState(
     status: TeachingStatus;
     currentSlideIndex: number;
     allowDiscipleDraw: boolean;
+    boardZoom: number;
     pointerVisible: boolean;
     pointerX: number;
     pointerY: number;
@@ -3237,6 +3254,9 @@ export async function updateTeachingLiveState(
   }
   if (patch.allowDiscipleDraw !== undefined) {
     cleanPatch.allowDiscipleDraw = patch.allowDiscipleDraw;
+  }
+  if (patch.boardZoom !== undefined && Number.isFinite(patch.boardZoom)) {
+    cleanPatch.boardZoom = Math.max(50, Math.min(250, Math.round(patch.boardZoom)));
   }
   if (patch.pointerVisible !== undefined) cleanPatch.pointerVisible = patch.pointerVisible;
   if (patch.pointerX !== undefined) {

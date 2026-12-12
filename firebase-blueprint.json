@@ -1274,6 +1274,11 @@
         "allowDiscipleDraw": {
           "type": "boolean"
         },
+        "boardZoom": {
+          "type": "integer",
+          "minimum": 50,
+          "maximum": 250
+        },
         "pointerVisible": {
           "type": "boolean"
         },

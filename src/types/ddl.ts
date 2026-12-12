@@ -466,6 +466,7 @@ export interface TeachingSession {
   currentSlideIndex: number;
   totalSlides: number;
   allowDiscipleDraw: boolean;
+  boardZoom?: number;
   pointerVisible: boolean;
   pointerX: number;
   pointerY: number;

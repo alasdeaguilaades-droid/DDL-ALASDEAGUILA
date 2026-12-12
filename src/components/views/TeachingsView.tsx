@@ -19,11 +19,14 @@ import {
   Send,
   Square,
   StopCircle,
+  Trash2,
   Type,
   Undo2,
   Unlock,
   Upload,
   Users,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import {
   formatLeadershipLevelLabel,
@@ -80,6 +83,10 @@ const STROKE_WIDTHS = [
   { value: 4, label: 'Medio' },
   { value: 8, label: 'Grueso' },
 ] as const;
+
+const BOARD_ZOOM_MIN = 75;
+const BOARD_ZOOM_MAX = 225;
+const BOARD_ZOOM_STEP = 25;
 
 interface PendingStroke {
   tempId: string;
@@ -276,6 +283,7 @@ export const TeachingsView: React.FC<TeachingsViewProps> = ({
     createBlankTeachingSlide(0, 'Pizarra compartida en blanco'),
   ]);
   const [draftSlideIdx, setDraftSlideIdx] = useState(0);
+  const [draftBoardZoom, setDraftBoardZoom] = useState<number>(100);
 
   // Active synced workspace state
   const [activeSession, setActiveSession] = useState<TeachingSession | null>(null);
@@ -284,11 +292,13 @@ export const TeachingsView: React.FC<TeachingsViewProps> = ({
   const [participants, setParticipants] = useState<TeachingParticipant[]>([]);
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
 
-  // Follower slide override (lets a disciple peek at another slide or snap back to host)
+  // Follower slide & zoom overrides (snap back whenever host changes slide or visibility)
   const [followerSlideOffset, setFollowerSlideOffset] = useState<number | null>(null);
+  const [followerZoomOverride, setFollowerZoomOverride] = useState<number | null>(null);
 
   // UI feedback states
   const [uploadingFile, setUploadingFile] = useState(false);
+  const [removingFile, setRemovingFile] = useState(false);
   const [uploadProgressLabel, setUploadProgressLabel] = useState<string | null>(null);
   const [startingSession, setStartingSession] = useState(false);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
@@ -344,6 +354,7 @@ export const TeachingsView: React.FC<TeachingsViewProps> = ({
       setSyncedStrokes([]);
       setParticipants([]);
       setFollowerSlideOffset(null);
+      setFollowerZoomOverride(null);
       return;
     }
 
@@ -361,6 +372,11 @@ export const TeachingsView: React.FC<TeachingsViewProps> = ({
           setDraftTitle(sess.title);
           setDraftFileName(sess.fileName);
           setDraftFileType(sess.fileType);
+          setDraftBoardZoom(
+            typeof sess.boardZoom === 'number'
+              ? Math.max(BOARD_ZOOM_MIN, Math.min(BOARD_ZOOM_MAX, Math.round(sess.boardZoom)))
+              : 100
+          );
         }
       },
       onSlides: setSyncedSlides,
@@ -376,10 +392,15 @@ export const TeachingsView: React.FC<TeachingsViewProps> = ({
     return () => unsub();
   }, [selectedTeachingId, leader.uid, visibleTeachings]);
 
-  // Reset follower override when host changes slide
+  // Reset follower slide override when host changes slide
   useEffect(() => {
     setFollowerSlideOffset(null);
   }, [activeSession?.currentSlideIndex, activeSession?.id]);
+
+  // Reset follower zoom override whenever host changes board visibility
+  useEffect(() => {
+    setFollowerZoomOverride(null);
+  }, [activeSession?.boardZoom, activeSession?.id]);
 
   // Lock page scroll while fullscreen board is open
   useEffect(() => {
@@ -394,6 +415,30 @@ export const TeachingsView: React.FC<TeachingsViewProps> = ({
   const isViewingSession = Boolean(selectedTeachingId && activeSession);
   const isHost = activeSession ? activeSession.hostUid === leader.uid : true;
   const isFollower = Boolean(activeSession && activeSession.hostUid !== leader.uid);
+
+  const effectiveZoomPct = useMemo(() => {
+    if (isViewingSession && activeSession) {
+      const hostZoom =
+        typeof activeSession.boardZoom === 'number' ? activeSession.boardZoom : 100;
+      const raw =
+        isFollower && followerZoomOverride !== null ? followerZoomOverride : hostZoom;
+      return Math.max(BOARD_ZOOM_MIN, Math.min(BOARD_ZOOM_MAX, Math.round(raw)));
+    }
+    return draftBoardZoom;
+  }, [isViewingSession, activeSession, isFollower, followerZoomOverride, draftBoardZoom]);
+
+  const hasLoadedFile = useMemo(() => {
+    if (draftFileName.trim().length > 0 || draftFileType !== 'blank') return true;
+    if (
+      isViewingSession &&
+      activeSession &&
+      activeSession.hostUid === leader.uid &&
+      (activeSession.fileName.trim().length > 0 || activeSession.fileType !== 'blank')
+    ) {
+      return true;
+    }
+    return false;
+  }, [draftFileName, draftFileType, isViewingSession, activeSession, leader.uid]);
 
   const displayedSlides: Array<{
     slideIndex: number;
@@ -452,6 +497,8 @@ export const TeachingsView: React.FC<TeachingsViewProps> = ({
     setDraftFileType('blank');
     setDraftSlides([createBlankTeachingSlide(0, 'Pizarra compartida en blanco')]);
     setDraftSlideIdx(0);
+    setDraftBoardZoom(100);
+    setFollowerZoomOverride(null);
     setStatusBanner('Lista nueva pizarra de enseñanza. Puedes cargar un PDF o presentación o iniciar directamente.');
     setErrorMsg(null);
   };
@@ -501,6 +548,7 @@ export const TeachingsView: React.FC<TeachingsViewProps> = ({
             ? 'En Vivo'
             : 'Preparada',
         allowDiscipleDraw: activeSession?.allowDiscipleDraw ?? false,
+        boardZoom: draftBoardZoom,
       });
 
       onSelectTeachingId(savedId);
@@ -521,6 +569,82 @@ export const TeachingsView: React.FC<TeachingsViewProps> = ({
       setUploadProgressLabel(null);
     }
   };
+
+  const handleRemoveUploadedFile = async () => {
+    if (!hasLoadedFile || uploadingFile || removingFile || startingSession) return;
+    setErrorMsg(null);
+    setStatusBanner(null);
+    setRemovingFile(true);
+
+    try {
+      const blankSlide = createBlankTeachingSlide(0, 'Pizarra compartida en blanco');
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
+      setDraftFileName('');
+      setDraftFileType('blank');
+      setDraftSlides([blankSlide]);
+      setDraftSlideIdx(0);
+      setActiveDrawingPoints(null);
+      setTextDraft(null);
+
+      if (activeSession && activeSession.hostUid === leader.uid) {
+        await saveTeachingDeck({
+          teachingId: activeSession.id,
+          host: leader,
+          title: draftTitle.trim() || activeSession.title || 'Enseñanza del Día',
+          fileName: '',
+          fileType: 'blank',
+          slides: [blankSlide],
+          status: activeSession.status === 'En Vivo' ? 'En Vivo' : 'Preparada',
+          allowDiscipleDraw: activeSession.allowDiscipleDraw,
+          boardZoom: draftBoardZoom,
+        });
+
+        if (syncedStrokes.length > 0) {
+          await clearTeachingSlideStrokes(
+            activeSession.id,
+            syncedStrokes.map((s) => s.id)
+          );
+        }
+      }
+
+      setStatusBanner(
+        'Archivo eliminado. La pizarra quedó en blanco lista para cargar otro material o dibujar.'
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'No se pudo eliminar el archivo cargado.'
+      );
+    } finally {
+      setRemovingFile(false);
+    }
+  };
+
+  const handleChangeBoardZoom = useCallback(
+    async (nextZoom: number) => {
+      const clamped = Math.max(BOARD_ZOOM_MIN, Math.min(BOARD_ZOOM_MAX, Math.round(nextZoom)));
+      if (isViewingSession && activeSession) {
+        if (isHost) {
+          setDraftBoardZoom(clamped);
+          try {
+            await updateTeachingLiveState(activeSession.id, { boardZoom: clamped });
+          } catch (err) {
+            setErrorMsg(
+              err instanceof Error
+                ? err.message
+                : 'No se pudo sincronizar la visibilidad de la pizarra.'
+            );
+          }
+        } else {
+          setFollowerZoomOverride(clamped);
+        }
+      } else {
+        setDraftBoardZoom(clamped);
+      }
+    },
+    [isViewingSession, activeSession, isHost]
+  );
 
   const handleStartTeaching = async () => {
     setErrorMsg(null);
@@ -554,6 +678,7 @@ export const TeachingsView: React.FC<TeachingsViewProps> = ({
         downlineMembers: members,
         monthKey: getMonthKeyFromWeekKey(selectedWeek),
         allowDiscipleDraw: activeSession?.allowDiscipleDraw ?? false,
+        boardZoom: draftBoardZoom,
       });
 
       onSelectTeachingId(teachingId);
@@ -635,6 +760,7 @@ export const TeachingsView: React.FC<TeachingsViewProps> = ({
       slides: draftSlides,
       status: 'Preparada',
       allowDiscipleDraw: false,
+      boardZoom: draftBoardZoom,
     });
     onSelectTeachingId(id);
     return id;
@@ -940,7 +1066,7 @@ export const TeachingsView: React.FC<TeachingsViewProps> = ({
 
                 <button
                   type="button"
-                  disabled={uploadingFile || startingSession}
+                  disabled={uploadingFile || removingFile || startingSession}
                   onClick={() => fileInputRef.current?.click()}
                   className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-[#0B1136] bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
                 >
@@ -950,9 +1076,21 @@ export const TeachingsView: React.FC<TeachingsViewProps> = ({
                     : 'Cargar PDF o Presentación'}
                 </button>
 
+                {hasLoadedFile && (
+                  <button
+                    type="button"
+                    disabled={uploadingFile || removingFile || startingSession}
+                    onClick={() => void handleRemoveUploadedFile()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold text-red-700 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4 shrink-0" />
+                    {removingFile ? 'Eliminando...' : 'Eliminar archivo'}
+                  </button>
+                )}
+
                 <button
                   type="button"
-                  disabled={startingSession || uploadingFile}
+                  disabled={startingSession || uploadingFile || removingFile}
                   onClick={handleStartTeaching}
                   className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold text-white bg-[#0B1136] rounded-lg hover:bg-blue-950 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
                 >
@@ -1111,6 +1249,58 @@ export const TeachingsView: React.FC<TeachingsViewProps> = ({
                   </span>
                 </button>
               )}
+
+              <div
+                className="inline-flex items-center rounded-lg border border-slate-300 bg-white overflow-hidden"
+                role="group"
+                aria-label="Visibilidad de la pizarra"
+              >
+                <button
+                  type="button"
+                  disabled={effectiveZoomPct <= BOARD_ZOOM_MIN}
+                  onClick={() => void handleChangeBoardZoom(effectiveZoomPct - BOARD_ZOOM_STEP)}
+                  aria-label="Disminuir visibilidad de la pizarra"
+                  title="Disminuir visibilidad"
+                  className="px-2 py-1.5 text-slate-700 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                >
+                  <ZoomOut className="w-3.5 h-3.5 shrink-0" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleChangeBoardZoom(100)}
+                  title={
+                    isHost
+                      ? 'Restablecer visibilidad al 100% (se refleja en todos los discípulos)'
+                      : 'Restablecer visibilidad al 100%'
+                  }
+                  className="px-2 py-1 text-xs font-mono font-semibold tabular-nums text-slate-800 border-x border-slate-200 hover:bg-slate-50 cursor-pointer"
+                >
+                  {effectiveZoomPct}%
+                </button>
+                <button
+                  type="button"
+                  disabled={effectiveZoomPct >= BOARD_ZOOM_MAX}
+                  onClick={() => void handleChangeBoardZoom(effectiveZoomPct + BOARD_ZOOM_STEP)}
+                  aria-label="Aumentar visibilidad de la pizarra"
+                  title="Aumentar visibilidad"
+                  className="px-2 py-1.5 text-slate-700 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                >
+                  <ZoomIn className="w-3.5 h-3.5 shrink-0" />
+                </button>
+              </div>
+
+              {isFollower &&
+                activeSession &&
+                followerZoomOverride !== null &&
+                followerZoomOverride !== (activeSession.boardZoom ?? 100) && (
+                  <button
+                    type="button"
+                    onClick={() => setFollowerZoomOverride(null)}
+                    className="px-2.5 py-1.5 rounded-lg bg-[#0B1136] text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
+                  >
+                    Vista del discipulador ({activeSession.boardZoom ?? 100}%)
+                  </button>
+                )}
 
               <button
                 type="button"
@@ -1274,63 +1464,82 @@ export const TeachingsView: React.FC<TeachingsViewProps> = ({
           </div>
 
           {/* Interactive Slide + Vector Whiteboard Canvas */}
-          <div className="bg-slate-100 p-3 sm:p-4 flex items-center justify-center flex-1">
-            <div
-              ref={stageRef}
-              onPointerDown={handleBoardPointerDown}
-              onPointerMove={handleBoardPointerMove}
-              onPointerUp={handleBoardPointerUp}
-              onPointerLeave={() => {
-                if (tool === 'pointer' && isHost && activeSession?.pointerVisible) {
-                  void updateTeachingLiveState(activeSession.id, { pointerVisible: false });
+          <div
+            className={`bg-slate-100 p-3 sm:p-4 flex-1 overflow-auto ${
+              fullscreenBoard ? 'min-h-0' : 'max-h-[76vh]'
+            }`}
+          >
+            <div className="min-w-full min-h-full flex items-center justify-center">
+              <div
+                ref={stageRef}
+                onPointerDown={handleBoardPointerDown}
+                onPointerMove={handleBoardPointerMove}
+                onPointerUp={handleBoardPointerUp}
+                onPointerLeave={() => {
+                  if (tool === 'pointer' && isHost && activeSession?.pointerVisible) {
+                    void updateTeachingLiveState(activeSession.id, { pointerVisible: false });
+                  }
+                }}
+                style={
+                  effectiveZoomPct === 100
+                    ? undefined
+                    : {
+                        width: `${Math.round(896 * (effectiveZoomPct / 100))}px`,
+                        ...(effectiveZoomPct < 100 ? { maxWidth: '100%' } : {}),
+                      }
                 }
-              }}
-              className={`relative w-full max-w-4xl mx-auto bg-white rounded-lg border border-slate-300 shadow-sm overflow-hidden select-none touch-none ${
-                canDraw
-                  ? tool === 'pointer'
-                    ? 'cursor-crosshair'
-                    : tool === 'text'
-                      ? 'cursor-text'
-                      : 'cursor-crosshair'
-                  : 'cursor-default'
-              } ${currentSlide?.imageDataUrl ? '' : 'aspect-video'}`}
-            >
-              {currentSlide?.imageDataUrl ? (
-                <img
-                  src={currentSlide.imageDataUrl}
-                  alt={currentSlide.title || `Diapositiva ${activeSlideIndex + 1}`}
-                  draggable={false}
-                  className="block w-full h-auto max-h-[68vh] object-contain mx-auto pointer-events-none"
-                />
-              ) : (
-                <div
-                  className="w-full h-full flex flex-col justify-between p-6 sm:p-8 pointer-events-none"
-                  style={{
-                    backgroundImage:
-                      'linear-gradient(to right, rgba(148,163,184,0.14) 1px, transparent 1px), linear-gradient(to bottom, rgba(148,163,184,0.14) 1px, transparent 1px)',
-                    backgroundSize: '28px 28px',
-                  }}
-                >
-                  <div className="space-y-2 max-w-2xl">
-                    <div className="text-[11px] font-bold uppercase tracking-wider text-blue-800">
-                      Pizarra Interactiva · DDL Alas de Águila
+                className={`relative shrink-0 ${
+                  effectiveZoomPct === 100 ? 'w-full max-w-4xl' : ''
+                } mx-auto bg-white rounded-lg border border-slate-300 shadow-sm overflow-hidden select-none touch-none transition-[width] duration-150 ${
+                  canDraw
+                    ? tool === 'pointer'
+                      ? 'cursor-crosshair'
+                      : tool === 'text'
+                        ? 'cursor-text'
+                        : 'cursor-crosshair'
+                    : 'cursor-default'
+                } ${currentSlide?.imageDataUrl ? '' : 'aspect-video'}`}
+              >
+                {currentSlide?.imageDataUrl ? (
+                  <img
+                    src={currentSlide.imageDataUrl}
+                    alt={currentSlide.title || `Diapositiva ${activeSlideIndex + 1}`}
+                    draggable={false}
+                    style={{
+                      maxHeight: effectiveZoomPct > 100 ? 'none' : '68vh',
+                    }}
+                    className="block w-full h-auto object-contain mx-auto pointer-events-none"
+                  />
+                ) : (
+                  <div
+                    className="w-full h-full flex flex-col justify-between p-6 sm:p-8 pointer-events-none"
+                    style={{
+                      backgroundImage:
+                        'linear-gradient(to right, rgba(148,163,184,0.14) 1px, transparent 1px), linear-gradient(to bottom, rgba(148,163,184,0.14) 1px, transparent 1px)',
+                      backgroundSize: '28px 28px',
+                      fontSize: `${effectiveZoomPct}%`,
+                    }}
+                  >
+                    <div className="space-y-2 max-w-2xl">
+                      <div className="text-[0.7em] font-bold uppercase tracking-wider text-blue-800">
+                        Pizarra Interactiva · DDL Alas de Águila
+                      </div>
+                      <h3 className="text-[1.35em] font-bold text-slate-900 leading-tight">
+                        {currentSlide?.title || draftTitle}
+                      </h3>
+                      {currentSlide?.bodyText && (
+                        <p className="text-[0.9em] text-slate-700 whitespace-pre-line leading-relaxed pt-2">
+                          {currentSlide.bodyText}
+                        </p>
+                      )}
                     </div>
-                    <h3 className="text-lg sm:text-2xl font-bold text-slate-900">
-                      {currentSlide?.title || draftTitle}
-                    </h3>
-                    {currentSlide?.bodyText && (
-                      <p className="text-sm text-slate-700 whitespace-pre-line leading-relaxed pt-2">
-                        {currentSlide.bodyText}
-                      </p>
-                    )}
+                    <div className="text-[0.7em] text-slate-400">
+                      {canDraw
+                        ? 'Usa las herramientas superiores para escribir, señalar o dibujar en tiempo real.'
+                        : 'Esperando anotaciones del discipulador...'}
+                    </div>
                   </div>
-                  <div className="text-[11px] text-slate-400">
-                    {canDraw
-                      ? 'Usa las herramientas superiores para escribir, señalar o dibujar en tiempo real.'
-                      : 'Esperando anotaciones del discipulador...'}
-                  </div>
-                </div>
-              )}
+                )}
 
               {/* Synced Vector Strokes Overlay */}
               <svg
@@ -1424,6 +1633,7 @@ export const TeachingsView: React.FC<TeachingsViewProps> = ({
                   </button>
                 </form>
               )}
+              </div>
             </div>
           </div>
 

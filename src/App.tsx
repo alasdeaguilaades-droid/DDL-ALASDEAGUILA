@@ -8,6 +8,7 @@ import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import { AuthGate } from './components/AuthGate';
 import { DashboardLayout } from './components/DashboardLayout';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { AccessibilityProvider } from './context/AccessibilityContext';
 import { AnnouncementModal } from './components/modals/AnnouncementModal';
 import { EvidenceModal } from './components/modals/EvidenceModal';
 import { MemberModal } from './components/modals/MemberModal';
@@ -1981,7 +1982,9 @@ function AppShell() {
 export default function App() {
   return (
     <ErrorBoundary>
-      <AppShell />
+      <AccessibilityProvider>
+        <AppShell />
+      </AccessibilityProvider>
     </ErrorBoundary>
   );
 }

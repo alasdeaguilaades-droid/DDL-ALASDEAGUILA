@@ -22,6 +22,7 @@ import {
   isExemptLeadershipLevel,
   LeaderProfile,
 } from '../types/ddl';
+import { AccessibilityControls } from './AccessibilityControls';
 
 interface DashboardLayoutProps {
   leader: LeaderProfile;
@@ -174,7 +175,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
   );
 
   return (
-    <div className="min-h-screen bg-slate-50 flex">
+    <div className="min-h-screen bg-slate-50 flex overflow-x-hidden">
       {/* Desktop Sidebar */}
       <aside className="hidden lg:block w-64 shrink-0 sticky top-0 h-screen">
         <SidebarContent />
@@ -203,7 +204,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
 
       {/* Main Content Workspace */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="sticky top-0 z-30 bg-white border-b border-slate-200 px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+        <header className="sticky top-0 z-30 bg-white border-b border-slate-200 px-4 sm:px-6 lg:px-8 min-h-16 py-2 flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -226,7 +227,12 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3 shrink-0">
+            <AccessibilityControls
+              variant="header"
+              contextLabel={SECTION_TITLES[activeSection]}
+            />
+
             <select
               aria-label="Seleccionar semana de evaluación"
               value={selectedWeek}
