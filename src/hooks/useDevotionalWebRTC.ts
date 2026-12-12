@@ -7,17 +7,24 @@ import {
 } from '../firebase/ddlService';
 import { DevotionalPresence, DevotionalSignal } from '../types/ddl';
 
-const RTC_CONFIG: RTCConfiguration = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun2.l.google.com:19302' },
-    { urls: 'stun:stun3.l.google.com:19302' },
-    { urls: 'stun:stun4.l.google.com:19302' },
-    { urls: 'stun:stun.cloudflare.com:3478' },
-  ],
-  iceCandidatePoolSize: 6,
-};
+const DEFAULT_STUN_SERVERS: RTCIceServer[] = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun2.l.google.com:19302' },
+  { urls: 'stun:stun.cloudflare.com:3478' },
+];
+
+function getClientEnvTurnServers(): RTCIceServer[] {
+  const rawUrls = (import.meta.env.VITE_TURN_URLS as string | undefined) || '';
+  const username = (import.meta.env.VITE_TURN_USERNAME as string | undefined) || '';
+  const credential = (import.meta.env.VITE_TURN_CREDENTIAL as string | undefined) || '';
+  const urls = rawUrls
+    .split(',')
+    .map((u) => u.trim())
+    .filter((u) => u.startsWith('turn:') || u.startsWith('turns:') || u.startsWith('stun:'));
+  if (urls.length === 0 || !username || !credential) return [];
+  return [{ urls, username, credential }];
+}
 
 function isFeatureBlockedByPolicy(feature: 'camera' | 'microphone'): boolean {
   try {
@@ -76,6 +83,7 @@ interface PeerEntry {
   suppressNegotiation: boolean;
   iceRetryCount: number;
   disconnectTimer: ReturnType<typeof setTimeout> | null;
+  failedTimer: ReturnType<typeof setTimeout> | null;
   pendingIce: RTCIceCandidateInit[];
 }
 
@@ -98,15 +106,21 @@ export function useDevotionalWebRTC(params: {
   const [connectionIssue, setConnectionIssue] = useState<string | null>(null);
   const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({});
   const [remoteMediaTick, setRemoteMediaTick] = useState(0);
+  const [iceServersReady, setIceServersReady] = useState(false);
+  const [turnConfigured, setTurnConfigured] = useState<boolean | null>(null);
 
   const cameraStreamRef = useRef<MediaStream | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
   const [localDisplayStream, setLocalDisplayStream] = useState<MediaStream | null>(null);
 
+  const iceServersRef = useRef<RTCIceServer[]>([...getClientEnvTurnServers(), ...DEFAULT_STUN_SERVERS]);
+  const turnConfiguredRef = useRef<boolean | null>(null);
+  turnConfiguredRef.current = turnConfigured;
   const peersRef = useRef<Map<string, PeerEntry>>(new Map());
   const remoteStreamsRef = useRef<Map<string, MediaStream>>(new Map());
   const signalQueuesRef = useRef<Map<string, Promise<void>>>(new Map());
   const processedSignalsRef = useRef<Set<string>>(new Set());
+  const prevSessionIdRef = useRef<string>(mySessionId);
   const activePresencesRef = useRef<DevotionalPresence[]>(activePresences);
   activePresencesRef.current = activePresences;
 
@@ -118,6 +132,62 @@ export function useDevotionalWebRTC(params: {
   devotionalIdRef.current = devotionalId;
   const isLiveRef = useRef(isLive);
   isLiveRef.current = isLive;
+
+  // Fetch ephemeral TURN relay credentials from /api/turn-credentials before opening peer connections
+  useEffect(() => {
+    if (!isLive || !devotionalId) {
+      setIceServersReady(false);
+      return;
+    }
+
+    let cancelled = false;
+    const envTurn = getClientEnvTurnServers();
+    if (envTurn.length > 0) {
+      iceServersRef.current = [...envTurn, ...DEFAULT_STUN_SERVERS];
+      setTurnConfigured(true);
+    }
+
+    const loadTurnCredentials = async () => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3000);
+      try {
+        const resp = await fetch('/api/turn-credentials', {
+          method: 'GET',
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        if (resp.ok) {
+          const data = (await resp.json()) as {
+            iceServers?: RTCIceServer[];
+            turnConfigured?: boolean;
+          };
+          if (!cancelled && Array.isArray(data.iceServers) && data.iceServers.length > 0) {
+            const combined = [...envTurn, ...data.iceServers, ...DEFAULT_STUN_SERVERS];
+            iceServersRef.current = combined;
+            setTurnConfigured(Boolean(data.turnConfigured) || envTurn.length > 0);
+          } else if (!cancelled && envTurn.length === 0) {
+            setTurnConfigured(false);
+          }
+        } else if (!cancelled && envTurn.length === 0) {
+          setTurnConfigured(false);
+        }
+      } catch {
+        if (!cancelled && envTurn.length === 0) {
+          setTurnConfigured(false);
+        }
+      } finally {
+        clearTimeout(timer);
+        if (!cancelled) {
+          setIceServersReady(true);
+        }
+      }
+    };
+
+    void loadTurnCredentials();
+    return () => {
+      cancelled = true;
+    };
+  }, [isLive, devotionalId]);
 
   const activeBroadcasters = useMemo(
     () =>
@@ -332,6 +402,10 @@ export function useDevotionalWebRTC(params: {
       clearTimeout(entry.disconnectTimer);
       entry.disconnectTimer = null;
     }
+    if (entry.failedTimer) {
+      clearTimeout(entry.failedTimer);
+      entry.failedTimer = null;
+    }
     try {
       entry.pc.close();
     } catch {
@@ -354,7 +428,12 @@ export function useDevotionalWebRTC(params: {
         return existing;
       }
 
-      const pc = new RTCPeerConnection(RTC_CONFIG);
+      const pc = new RTCPeerConnection({
+        iceServers: iceServersRef.current,
+        iceCandidatePoolSize: 4,
+        bundlePolicy: 'max-bundle',
+        rtcpMuxPolicy: 'require',
+      });
       const entry: PeerEntry = {
         pc,
         remoteSessionId,
@@ -366,6 +445,7 @@ export function useDevotionalWebRTC(params: {
         suppressNegotiation: false,
         iceRetryCount: 0,
         disconnectTimer: null,
+        failedTimer: null,
         pendingIce: [],
       };
 
@@ -405,6 +485,10 @@ export function useDevotionalWebRTC(params: {
             clearTimeout(entry.disconnectTimer);
             entry.disconnectTimer = null;
           }
+          if (entry.failedTimer) {
+            clearTimeout(entry.failedTimer);
+            entry.failedTimer = null;
+          }
           setConnectionIssue(null);
           return;
         }
@@ -424,7 +508,7 @@ export function useDevotionalWebRTC(params: {
                 entry.iceRetryCount += 1;
                 void renegotiatePeer(entry, true);
               }
-            }, 3000);
+            }, 3500);
           }
           return;
         }
@@ -435,10 +519,20 @@ export function useDevotionalWebRTC(params: {
               entry.iceRetryCount += 1;
               void renegotiatePeer(entry, true);
             }
-          } else {
-            setConnectionIssue(
-              'La red actual está bloqueando el enlace directo de video/audio. Pulsa "Reintentar audio y video" o conecta ambos dispositivos a una red sin restricciones.'
-            );
+          } else if (!entry.failedTimer) {
+            entry.failedTimer = setTimeout(() => {
+              entry.failedTimer = null;
+              if (
+                pc.signalingState !== 'closed' &&
+                (pc.connectionState === 'failed' || pc.iceConnectionState === 'failed')
+              ) {
+                setConnectionIssue(
+                  turnConfiguredRef.current
+                    ? 'No se pudo establecer el enlace de video/audio en esta red. Pulsa "Reintentar audio y video".'
+                    : 'Esta red bloquea la conexión directa entre redes distintas sin servidor puente (TURN). Pulsa "Reintentar audio y video" o configura el servidor TURN.'
+                );
+              }
+            }, 2500);
           }
         } else if (connState === 'closed') {
           remoteStreamsRef.current.delete(remoteSessionId);
@@ -536,12 +630,21 @@ export function useDevotionalWebRTC(params: {
     });
   }, [devotionalId, isLive, isBroadcaster, myUid, mySessionId, cameraOn, micOn, screenSharing]);
 
-  // Manage outgoing peer connections for broadcasters
+  // Reset all peer connections cleanly whenever mySessionId changes (e.g. manual reconnect)
+  useEffect(() => {
+    if (prevSessionIdRef.current !== mySessionId) {
+      prevSessionIdRef.current = mySessionId;
+      closeAllPeers();
+    }
+  }, [mySessionId, closeAllPeers]);
+
+  // Manage outgoing peer connections for broadcasters (wait for TURN/STUN config first)
   useEffect(() => {
     if (!devotionalId || !isLive) {
       closeAllPeers();
       return;
     }
+    if (!iceServersReady) return;
 
     if (!isBroadcaster) {
       const activeIds = new Set(activeBroadcasters.map((b) => b.sessionId));
@@ -575,6 +678,7 @@ export function useDevotionalWebRTC(params: {
   }, [
     devotionalId,
     isLive,
+    iceServersReady,
     isBroadcaster,
     activeBroadcasters,
     activeViewers,
@@ -587,7 +691,7 @@ export function useDevotionalWebRTC(params: {
 
   // Listen to incoming WebRTC signals addressed to mySessionId
   useEffect(() => {
-    if (!devotionalId || !isLive) return;
+    if (!devotionalId || !isLive || !iceServersReady) return;
 
     const handleSignal = async (sig: DevotionalSignal) => {
       if (processedSignalsRef.current.has(sig.id)) return;
@@ -679,7 +783,7 @@ export function useDevotionalWebRTC(params: {
     return () => {
       unsub();
     };
-  }, [devotionalId, isLive, mySessionId, isBroadcaster, createPeerEntry, renegotiatePeer, handleSignalError]);
+  }, [devotionalId, isLive, iceServersReady, mySessionId, isBroadcaster, createPeerEntry, renegotiatePeer, handleSignalError]);
 
   // Teardown on unmount or session end
   useEffect(() => {
@@ -870,6 +974,7 @@ export function useDevotionalWebRTC(params: {
     screenSharing,
     mediaError,
     connectionIssue,
+    turnConfigured,
     localStream: localDisplayStream,
     remoteStreams,
     remoteMediaTick,

@@ -311,6 +311,7 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
   const [viewerJoinedStream, setViewerJoinedStream] = useState<boolean>(() => mode !== 'viewer');
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [pseudoFullscreen, setPseudoFullscreen] = useState(false);
+  const [turnWarningDismissed, setTurnWarningDismissed] = useState(false);
   const [floatingEmojis, setFloatingEmojis] = useState<
     { id: string; emoji: string; senderName: string; offsetPct: number }[]
   >([]);
@@ -1029,6 +1030,31 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
             className="text-xs text-slate-500 hover:text-slate-800 cursor-pointer"
           >
             Cerrar
+          </button>
+        </div>
+      )}
+
+      {isLive && isHost && webrtc.turnConfigured === false && !turnWarningDismissed && (
+        <div className="p-3 rounded-lg border border-blue-200 bg-blue-50 text-xs text-slate-800 flex items-start justify-between gap-3">
+          <div className="space-y-1">
+            <div className="font-semibold text-[#0B1136]">
+              Puente entre redes distintas (TURN) pendiente de configurar
+            </div>
+            <p className="text-slate-700 leading-relaxed">
+              Actualmente solo hay conexión directa (STUN), por lo que espectadores en datos móviles (LTE/5G) o redes externas podrían no ver el video. Agrega las variables gratuitas{' '}
+              <code className="px-1 py-0.5 bg-white border border-blue-200 rounded text-[11px]">CLOUDFLARE_TURN_KEY_ID</code> y{' '}
+              <code className="px-1 py-0.5 bg-white border border-blue-200 rounded text-[11px]">CLOUDFLARE_TURN_API_TOKEN</code> (o{' '}
+              <code className="px-1 py-0.5 bg-white border border-blue-200 rounded text-[11px]">METERED_DOMAIN</code> /{' '}
+              <code className="px-1 py-0.5 bg-white border border-blue-200 rounded text-[11px]">METERED_API_KEY</code>) en Vercel para habilitar transmisión en cualquier red.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setTurnWarningDismissed(true)}
+            className="p-1 text-slate-500 hover:text-slate-800 cursor-pointer shrink-0"
+            aria-label="Cerrar aviso"
+          >
+            <X className="w-4 h-4" />
           </button>
         </div>
       )}
