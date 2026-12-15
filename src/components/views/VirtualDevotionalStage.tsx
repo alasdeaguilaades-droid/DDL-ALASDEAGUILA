@@ -606,8 +606,8 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
 
   const handleToggleScreenAndMaybeFocus = async () => {
     const starting = !webrtc.screenSharing;
-    await webrtc.toggleScreenShare();
-    if (starting && canSwapStage && devotional && viewerUid) {
+    const changed = await webrtc.toggleScreenShare();
+    if (changed && starting && canSwapStage && devotional && viewerUid) {
       await swapDevotionalStage({
         devotionalId: devotional.id,
         activeStageUid: viewerUid,

@@ -3432,10 +3432,12 @@ export function subscribeToVisibleDevotionals(params: {
     onSnapshot(
       query(collection(db, 'devotionals'), where('status', '==', 'En Vivo'), limit(5)),
       (snapshot) => {
+        const prev = new Map(liveMap);
         liveMap.clear();
         for (const d of snapshot.docs) {
-          if (d.metadata.hasPendingWrites) continue;
-          liveMap.set(d.id, { id: d.id, ...(d.data() as Omit<VirtualDevotional, 'id'>) });
+          const data = d.data() as Omit<VirtualDevotional, 'id'>;
+          if (d.metadata.hasPendingWrites && !data.createdAt && !prev.has(d.id)) continue;
+          liveMap.set(d.id, { id: d.id, ...data });
         }
         emitMerged();
       },
@@ -3447,10 +3449,12 @@ export function subscribeToVisibleDevotionals(params: {
     onSnapshot(
       query(collection(db, 'devotionals'), where('hostUid', '==', uid), limit(10)),
       (snapshot) => {
+        const prev = new Map(ownMap);
         ownMap.clear();
         for (const d of snapshot.docs) {
-          if (d.metadata.hasPendingWrites) continue;
-          ownMap.set(d.id, { id: d.id, ...(d.data() as Omit<VirtualDevotional, 'id'>) });
+          const data = d.data() as Omit<VirtualDevotional, 'id'>;
+          if (d.metadata.hasPendingWrites && !data.createdAt && !prev.has(d.id)) continue;
+          ownMap.set(d.id, { id: d.id, ...data });
         }
         emitMerged();
       },
@@ -3462,10 +3466,12 @@ export function subscribeToVisibleDevotionals(params: {
     onSnapshot(
       query(collection(db, 'devotionals'), where('panelistUids', 'array-contains', uid), limit(10)),
       (snapshot) => {
+        const prev = new Map(panelMap);
         panelMap.clear();
         for (const d of snapshot.docs) {
-          if (d.metadata.hasPendingWrites) continue;
-          panelMap.set(d.id, { id: d.id, ...(d.data() as Omit<VirtualDevotional, 'id'>) });
+          const data = d.data() as Omit<VirtualDevotional, 'id'>;
+          if (d.metadata.hasPendingWrites && !data.createdAt && !prev.has(d.id)) continue;
+          panelMap.set(d.id, { id: d.id, ...data });
         }
         emitMerged();
       },

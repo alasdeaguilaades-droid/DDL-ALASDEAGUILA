@@ -923,8 +923,8 @@ export function useDevotionalWebRTC(params: {
     }
   }, [isBroadcaster, micOn, rebuildLocalDisplayStream, syncAllPeersWithLocalMedia, renegotiatePeer]);
 
-  const toggleScreenShare = useCallback(async () => {
-    if (!isBroadcaster) return;
+  const toggleScreenShare = useCallback(async (): Promise<boolean> => {
+    if (!isBroadcaster) return false;
     setMediaError(null);
     try {
       if (screenSharing) {
@@ -935,36 +935,61 @@ export function useDevotionalWebRTC(params: {
         setScreenSharing(false);
         const combined = rebuildLocalDisplayStream();
         await syncAllPeersWithLocalMedia(combined);
-      } else {
-        if (!navigator.mediaDevices?.getDisplayMedia) {
-          throw new Error('Tu navegador no permite compartir pantalla desde esta vista.');
-        }
-        const display = await navigator.mediaDevices.getDisplayMedia({
-          video: true,
-          audio: false,
-        });
-        const vTrack = display.getVideoTracks()[0];
-        if (vTrack) {
-          vTrack.onended = () => {
-            screenStreamRef.current = null;
-            setScreenSharing(false);
-            const next = rebuildLocalDisplayStream();
-            void syncAllPeersWithLocalMedia(next);
-          };
-        }
-        screenStreamRef.current = display;
-        setScreenSharing(true);
-        const combined = rebuildLocalDisplayStream();
-        await syncAllPeersWithLocalMedia(combined);
         peersRef.current.forEach((entry) => {
           void renegotiatePeer(entry);
         });
+        return true;
       }
+
+      if (!navigator.mediaDevices?.getDisplayMedia) {
+        throw new Error('Tu navegador no permite compartir pantalla desde esta vista.');
+      }
+      const display = await navigator.mediaDevices.getDisplayMedia({
+        video: true,
+        audio: false,
+      });
+      const vTrack = display.getVideoTracks()[0];
+      if (!vTrack) {
+        for (const t of display.getTracks()) t.stop();
+        throw new Error('No se recibió señal de video de la pantalla seleccionada.');
+      }
+      if ('contentHint' in vTrack) {
+        vTrack.contentHint = 'detail';
+      }
+      vTrack.onended = () => {
+        screenStreamRef.current = null;
+        setScreenSharing(false);
+        const next = rebuildLocalDisplayStream();
+        void syncAllPeersWithLocalMedia(next).then(() => {
+          peersRef.current.forEach((entry) => {
+            void renegotiatePeer(entry);
+          });
+        });
+      };
+      screenStreamRef.current = display;
+      setScreenSharing(true);
+      const combined = rebuildLocalDisplayStream();
+      await syncAllPeersWithLocalMedia(combined);
+      peersRef.current.forEach((entry) => {
+        void renegotiatePeer(entry);
+      });
+      return true;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (!msg.toLowerCase().includes('permission denied') && !msg.toLowerCase().includes('cancel')) {
-        setMediaError('No se pudo compartir la pantalla en este momento.');
+      const name = err instanceof DOMException ? err.name : err instanceof Error ? err.name : '';
+      const msg = (err instanceof Error ? err.message : '').toLowerCase();
+      const userCancelled =
+        name === 'AbortError' ||
+        (name === 'NotAllowedError' && !msg.includes('policy')) ||
+        msg.includes('permission denied') ||
+        msg.includes('cancel');
+      if (!userCancelled) {
+        setMediaError(
+          err instanceof Error && err.message
+            ? err.message
+            : 'No se pudo compartir la pantalla en este momento.'
+        );
       }
+      return false;
     }
   }, [isBroadcaster, screenSharing, rebuildLocalDisplayStream, syncAllPeersWithLocalMedia, renegotiatePeer]);
 
