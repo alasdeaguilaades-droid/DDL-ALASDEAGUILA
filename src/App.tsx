@@ -66,6 +66,7 @@ import {
   subscribeToOfferings,
   subscribeToOwnLeaderPayouts,
   subscribeToOwnLinkedRecord,
+  subscribeToPastoralLeaders,
   subscribeToSponsoredProgressFallback,
   subscribeToVisibleDevotionals,
   subscribeToVisibleTeachings,
@@ -180,6 +181,7 @@ function AppShell() {
   const [selectedTeachingId, setSelectedTeachingId] = useState<string | null>(null);
   const [visibleDevotionals, setVisibleDevotionals] = useState<VirtualDevotional[]>([]);
   const [selectedDevotionalId, setSelectedDevotionalId] = useState<string | null>(null);
+  const [pastoralLeaders, setPastoralLeaders] = useState<LeaderProfile[]>([]);
   const [testOverrideDraft, setTestOverrideDraft] = useState<{
     member: NetworkMember;
     initialLevel: LeadershipLevel;
@@ -253,6 +255,7 @@ function AppShell() {
         setSelectedTeachingId(null);
         setVisibleDevotionals([]);
         setSelectedDevotionalId(null);
+        setPastoralLeaders([]);
         setFundDistribution({ ...DEFAULT_FUND_DISTRIBUTION });
         lastPayoutFingerprintRef.current = '';
         lastPoolFingerprintRef.current = '';
@@ -799,6 +802,22 @@ function AppShell() {
     () => visibleDevotionals.some((d) => d.status === 'En Vivo'),
     [visibleDevotionals]
   );
+
+  const isDevotionalHostEligible = Boolean(devotionalHostQualification?.eligible);
+
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !leaderProfile || !isDevotionalHostEligible) {
+      setPastoralLeaders([]);
+      return;
+    }
+    const unsub = subscribeToPastoralLeaders(
+      (items) => setPastoralLeaders(items),
+      () => {
+        // Keep devotional view usable with downline members even if pastoral query fails temporarily
+      }
+    );
+    return () => unsub();
+  }, [authReady, firebaseUser, leaderProfile, isDevotionalHostEligible]);
 
   // Offerings, Payouts, Fund Pools & Fund Settings listeners
   useEffect(() => {
@@ -1828,6 +1847,7 @@ function AppShell() {
             leader={leaderProfile}
             members={members}
             filiales={filiales}
+            pastoralLeaders={pastoralLeaders}
             selectedWeek={selectedWeek}
             hostQualification={devotionalHostQualification}
             visibleDevotionals={visibleDevotionals}

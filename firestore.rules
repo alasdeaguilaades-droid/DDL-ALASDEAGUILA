@@ -872,8 +872,14 @@ service cloud.firestore {
 
     // 1. Leader Operational Profiles
     match /leaders/{leaderId} {
-      allow get: if isVerifiedUser() && isValidId(leaderId) && request.auth.uid == leaderId;
-      allow list: if isVerifiedUser() && existing().uid == request.auth.uid;
+      allow get: if isVerifiedUser() && isValidId(leaderId) && (
+        request.auth.uid == leaderId ||
+        (resource != null && existing().leadershipLevel in ['Pastor', 'Pastor de Filial'])
+      );
+      allow list: if isVerifiedUser() && (
+        existing().uid == request.auth.uid ||
+        existing().leadershipLevel in ['Pastor', 'Pastor de Filial']
+      );
       allow create: if isVerifiedUser() &&
         isValidId(leaderId) &&
         request.auth.uid == leaderId &&
@@ -1587,6 +1593,17 @@ service cloud.firestore {
             exists(/databases/$(database)/documents/branches/$(incoming().recipientMemberId)) &&
             get(/databases/$(database)/documents/branches/$(incoming().recipientMemberId)).data.generalPastorUid == request.auth.uid &&
             get(/databases/$(database)/documents/branches/$(incoming().recipientMemberId)).data.filialPastorUid == incoming().recipientUid
+          ) ||
+          (
+            incoming().type == 'devotional_invite' &&
+            'devotionalId' in incoming() &&
+            isValidId(incoming().devotionalId) &&
+            existsAfter(/databases/$(database)/documents/devotionals/$(incoming().devotionalId)) &&
+            getAfter(/databases/$(database)/documents/devotionals/$(incoming().devotionalId)).data.hostUid == request.auth.uid &&
+            incoming().recipientUid in getAfter(/databases/$(database)/documents/devotionals/$(incoming().devotionalId)).data.panelistUids &&
+            incoming().recipientMemberId == incoming().recipientUid &&
+            exists(/databases/$(database)/documents/leaders/$(incoming().recipientUid)) &&
+            get(/databases/$(database)/documents/leaders/$(incoming().recipientUid)).data.leadershipLevel in ['Pastor', 'Pastor de Filial']
           )
         );
       allow update: if isVerifiedUser() &&

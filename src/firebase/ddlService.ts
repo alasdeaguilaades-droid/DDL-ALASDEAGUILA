@@ -3359,11 +3359,46 @@ export async function clearTeachingSlideStrokes(
 
 export interface DevotionalCandidateParticipant {
   uid: string;
-  memberId: string; // network member id or branch id for Filial Pastor
+  memberId: string; // network member id, branch id, or pastoral leader uid
   name: string;
   level: LeadershipLevel;
   lineName: string;
   isFilialPastor?: boolean;
+  isPastoralAuthority?: boolean;
+}
+
+export function subscribeToPastoralLeaders(
+  onData: (leaders: LeaderProfile[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const path = 'leaders';
+  return onSnapshot(
+    query(
+      collection(db, path),
+      where('leadershipLevel', 'in', ['Pastor', 'Pastor de Filial']),
+      limit(50)
+    ),
+    (snapshot) => {
+      const list = snapshot.docs
+        .map((d) => ({
+          uid: d.id,
+          ...(d.data() as Omit<LeaderProfile, 'uid'>),
+        }))
+        .sort((a, b) => {
+          if (a.leadershipLevel !== b.leadershipLevel) {
+            return a.leadershipLevel === 'Pastor' ? -1 : 1;
+          }
+          return a.displayName.localeCompare(b.displayName, 'es');
+        });
+      onData(list);
+    },
+    (error) => {
+      onData([]);
+      if (onError) {
+        onError(error instanceof Error ? error : new Error(String(error)));
+      }
+    }
+  );
 }
 
 export function subscribeToPublicLiveDevotionals(

@@ -33,6 +33,7 @@ interface VirtualDevotionalViewProps {
   leader: LeaderProfile;
   members: NetworkMember[];
   filiales: FilialBranch[];
+  pastoralLeaders?: LeaderProfile[];
   selectedWeek: string;
   hostQualification: VirtualDevotionalHostQualification;
   visibleDevotionals: VirtualDevotional[];
@@ -44,6 +45,7 @@ export const VirtualDevotionalView: React.FC<VirtualDevotionalViewProps> = ({
   leader,
   members,
   filiales,
+  pastoralLeaders = [],
   selectedWeek,
   hostQualification,
   visibleDevotionals,
@@ -68,20 +70,43 @@ export const VirtualDevotionalView: React.FC<VirtualDevotionalViewProps> = ({
   const candidateParticipants = useMemo<DevotionalCandidateParticipant[]>(() => {
     const map = new Map<string, DevotionalCandidateParticipant>();
 
+    // 1. Autoridades Pastorales (Pastor General y Pastores de Filial) disponibles para cualquier anfitrión calificado
+    for (const p of pastoralLeaders) {
+      if (!p.uid || p.uid === leader.uid) continue;
+      if (p.leadershipLevel !== 'Pastor' && p.leadershipLevel !== 'Pastor de Filial') continue;
+      map.set(p.uid, {
+        uid: p.uid,
+        memberId: p.uid,
+        name: p.displayName,
+        level: p.leadershipLevel,
+        lineName:
+          p.leadershipLevel === 'Pastor'
+            ? p.branch || 'Iglesia Central'
+            : `Filial: ${p.branch || 'Filial DDL'}`,
+        isFilialPastor: p.leadershipLevel === 'Pastor de Filial',
+        isPastoralAuthority: true,
+      });
+    }
+
+    // 2. Respaldo desde filiales registradas (para el Pastor General si aún no aparece en líderes)
     if (leader.leadershipLevel === 'Pastor') {
       for (const f of filiales) {
         if (!f.filialPastorUid || f.filialPastorUid === leader.uid) continue;
-        map.set(f.filialPastorUid, {
-          uid: f.filialPastorUid,
-          memberId: f.id,
-          name: f.pastorName,
-          level: 'Pastor de Filial',
-          lineName: `Filial: ${f.branchName}`,
-          isFilialPastor: true,
-        });
+        if (!map.has(f.filialPastorUid)) {
+          map.set(f.filialPastorUid, {
+            uid: f.filialPastorUid,
+            memberId: f.id,
+            name: f.pastorName,
+            level: 'Pastor de Filial',
+            lineName: `Filial: ${f.branchName}`,
+            isFilialPastor: true,
+            isPastoralAuthority: true,
+          });
+        }
       }
     }
 
+    // 3. Discípulos y líderes de la red propia con cuenta vinculada
     for (const m of members) {
       if (m.status === 'Inactivo' || !m.linkedUid || m.linkedUid === leader.uid) continue;
       if (!map.has(m.linkedUid)) {
@@ -95,8 +120,16 @@ export const VirtualDevotionalView: React.FC<VirtualDevotionalViewProps> = ({
       }
     }
 
-    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name, 'es'));
-  }, [leader.leadershipLevel, leader.uid, filiales, members]);
+    const rank = (c: DevotionalCandidateParticipant) =>
+      c.level === 'Pastor' ? 0 : c.level === 'Pastor de Filial' ? 1 : 2;
+
+    return Array.from(map.values()).sort((a, b) => {
+      const ra = rank(a);
+      const rb = rank(b);
+      if (ra !== rb) return ra - rb;
+      return a.name.localeCompare(b.name, 'es');
+    });
+  }, [leader.leadershipLevel, leader.uid, pastoralLeaders, filiales, members]);
 
   const filteredCandidates = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -593,7 +626,7 @@ export const VirtualDevotionalView: React.FC<VirtualDevotionalViewProps> = ({
                   <div className="text-center py-8 text-xs text-slate-500 space-y-1">
                     <p className="font-medium text-slate-700">
                       {candidateParticipants.length === 0
-                        ? 'No tienes miembros vinculados con cuenta todavía'
+                        ? 'No hay pastores ni miembros vinculados disponibles todavía'
                         : 'No hay coincidencias con tu búsqueda'}
                     </p>
                     <p>
