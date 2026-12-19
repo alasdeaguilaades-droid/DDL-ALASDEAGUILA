@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Eraser,
   FileText,
+  Hand,
   Highlighter,
   Lock,
   Maximize2,
@@ -244,7 +245,21 @@ export const TeachingsView: React.FC<TeachingsViewProps> = ({
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const boardViewportRef = useRef<HTMLDivElement | null>(null);
   const lastPointerSentRef = useRef<number>(0);
+  const lastScrollSentAtRef = useRef<number>(0);
+  const lastScrollSentValRef = useRef<{ x: number; y: number }>({ x: -1, y: -1 });
+  const scrollFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const applyingSyncedScrollRef = useRef<boolean>(false);
+  const ignoreFollowerScrollUntilRef = useRef<number>(0);
+  const lastHostScrollSigRef = useRef<string>('');
+  const panDragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startLeft: number;
+    startTop: number;
+  } | null>(null);
 
   // Downline members below this discipler
   const linkedDownline = useMemo(() => {
@@ -292,9 +307,11 @@ export const TeachingsView: React.FC<TeachingsViewProps> = ({
   const [participants, setParticipants] = useState<TeachingParticipant[]>([]);
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
 
-  // Follower slide & zoom overrides (snap back whenever host changes slide or visibility)
+  // Follower slide, zoom & scroll overrides (snap back whenever host updates view)
   const [followerSlideOffset, setFollowerSlideOffset] = useState<number | null>(null);
   const [followerZoomOverride, setFollowerZoomOverride] = useState<number | null>(null);
+  const [followerScrollOverride, setFollowerScrollOverride] = useState<boolean>(false);
+  const [isPanDragging, setIsPanDragging] = useState<boolean>(false);
 
   // UI feedback states
   const [uploadingFile, setUploadingFile] = useState(false);
@@ -355,6 +372,9 @@ export const TeachingsView: React.FC<TeachingsViewProps> = ({
       setParticipants([]);
       setFollowerSlideOffset(null);
       setFollowerZoomOverride(null);
+      setFollowerScrollOverride(false);
+      lastHostScrollSigRef.current = '';
+      lastScrollSentValRef.current = { x: -1, y: -1 };
       return;
     }
 
@@ -392,9 +412,20 @@ export const TeachingsView: React.FC<TeachingsViewProps> = ({
     return () => unsub();
   }, [selectedTeachingId, leader.uid, visibleTeachings]);
 
+  // Cleanup any queued host scroll sync timer on unmount
+  useEffect(() => {
+    return () => {
+      if (scrollFlushTimerRef.current) {
+        clearTimeout(scrollFlushTimerRef.current);
+        scrollFlushTimerRef.current = null;
+      }
+    };
+  }, []);
+
   // Reset follower slide override when host changes slide
   useEffect(() => {
     setFollowerSlideOffset(null);
+    setFollowerScrollOverride(false);
   }, [activeSession?.currentSlideIndex, activeSession?.id]);
 
   // Reset follower zoom override whenever host changes board visibility
@@ -426,6 +457,172 @@ export const TeachingsView: React.FC<TeachingsViewProps> = ({
     }
     return draftBoardZoom;
   }, [isViewingSession, activeSession, isFollower, followerZoomOverride, draftBoardZoom]);
+
+  const hostScrollX =
+    typeof activeSession?.boardScrollX === 'number' && Number.isFinite(activeSession.boardScrollX)
+      ? Math.max(0, Math.min(1, activeSession.boardScrollX))
+      : 0;
+  const hostScrollY =
+    typeof activeSession?.boardScrollY === 'number' && Number.isFinite(activeSession.boardScrollY)
+      ? Math.max(0, Math.min(1, activeSession.boardScrollY))
+      : 0;
+
+  const getViewportScrollRatio = useCallback(() => {
+    const vp = boardViewportRef.current;
+    if (!vp) return { x: 0, y: 0 };
+    const maxX = Math.max(0, vp.scrollWidth - vp.clientWidth);
+    const maxY = Math.max(0, vp.scrollHeight - vp.clientHeight);
+    return {
+      x: maxX > 1 ? Math.round(Math.max(0, Math.min(1, vp.scrollLeft / maxX)) * 10000) / 10000 : 0,
+      y: maxY > 1 ? Math.round(Math.max(0, Math.min(1, vp.scrollTop / maxY)) * 10000) / 10000 : 0,
+    };
+  }, []);
+
+  const applyScrollRatioToViewport = useCallback((normX: number, normY: number) => {
+    const vp = boardViewportRef.current;
+    if (!vp) return;
+    const maxX = Math.max(0, vp.scrollWidth - vp.clientWidth);
+    const maxY = Math.max(0, vp.scrollHeight - vp.clientHeight);
+    const targetLeft = maxX > 1 ? Math.round(Math.max(0, Math.min(1, normX)) * maxX) : 0;
+    const targetTop = maxY > 1 ? Math.round(Math.max(0, Math.min(1, normY)) * maxY) : 0;
+    if (Math.abs(vp.scrollLeft - targetLeft) <= 1 && Math.abs(vp.scrollTop - targetTop) <= 1) {
+      return;
+    }
+    applyingSyncedScrollRef.current = true;
+    ignoreFollowerScrollUntilRef.current = Date.now() + 200;
+    vp.scrollLeft = targetLeft;
+    vp.scrollTop = targetTop;
+    requestAnimationFrame(() => {
+      applyingSyncedScrollRef.current = false;
+    });
+  }, []);
+
+  const resetLocalViewportScroll = useCallback(() => {
+    if (scrollFlushTimerRef.current) {
+      clearTimeout(scrollFlushTimerRef.current);
+      scrollFlushTimerRef.current = null;
+    }
+    lastScrollSentValRef.current = { x: 0, y: 0 };
+    const vp = boardViewportRef.current;
+    if (!vp) return;
+    applyingSyncedScrollRef.current = true;
+    ignoreFollowerScrollUntilRef.current = Date.now() + 200;
+    vp.scrollLeft = 0;
+    vp.scrollTop = 0;
+    requestAnimationFrame(() => {
+      applyingSyncedScrollRef.current = false;
+    });
+  }, []);
+
+  const flushHostScrollToFirestore = useCallback(
+    (teachingId: string, force = false) => {
+      const { x, y } = getViewportScrollRatio();
+      const prev = lastScrollSentValRef.current;
+      const edgeChanged =
+        ((x === 0 || x === 1) && prev.x !== x) || ((y === 0 || y === 1) && prev.y !== y);
+      if (
+        !force &&
+        !edgeChanged &&
+        Math.abs(prev.x - x) < 0.004 &&
+        Math.abs(prev.y - y) < 0.004
+      ) {
+        return;
+      }
+      lastScrollSentValRef.current = { x, y };
+      lastScrollSentAtRef.current = Date.now();
+      void updateTeachingLiveState(teachingId, {
+        boardScrollX: x,
+        boardScrollY: y,
+      });
+    },
+    [getViewportScrollRatio]
+  );
+
+  const scheduleHostScrollSync = useCallback(() => {
+    if (!isHost || !activeSession || activeSession.status !== 'En Vivo') return;
+    const elapsed = Date.now() - lastScrollSentAtRef.current;
+    const teachingId = activeSession.id;
+    if (elapsed >= 90) {
+      if (scrollFlushTimerRef.current) {
+        clearTimeout(scrollFlushTimerRef.current);
+        scrollFlushTimerRef.current = null;
+      }
+      flushHostScrollToFirestore(teachingId);
+      return;
+    }
+    if (!scrollFlushTimerRef.current) {
+      scrollFlushTimerRef.current = setTimeout(() => {
+        scrollFlushTimerRef.current = null;
+        flushHostScrollToFirestore(teachingId);
+      }, Math.max(20, 90 - elapsed));
+    }
+  }, [isHost, activeSession, flushHostScrollToFirestore]);
+
+  // Apply host's synced horizontal/vertical scroll on disciples whenever host scrolls or changes slide
+  useEffect(() => {
+    if (!isFollower || !activeSession) return;
+    const sig = `${activeSession.id}:${activeSession.currentSlideIndex}:${hostScrollX}:${hostScrollY}`;
+    if (lastHostScrollSigRef.current === sig) return;
+    lastHostScrollSigRef.current = sig;
+    setFollowerScrollOverride(false);
+    const rafId = requestAnimationFrame(() => {
+      applyScrollRatioToViewport(hostScrollX, hostScrollY);
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [
+    isFollower,
+    activeSession,
+    hostScrollX,
+    hostScrollY,
+    applyScrollRatioToViewport,
+  ]);
+
+  // Keep follower locked onto host's scroll ratios across zoom transitions, window resizes, and fullscreen toggles
+  useEffect(() => {
+    if (!isFollower || !activeSession || followerScrollOverride) return;
+    const stageEl = stageRef.current;
+    const vpEl = boardViewportRef.current;
+    if (!stageEl && !vpEl) return;
+
+    const sync = () => {
+      applyScrollRatioToViewport(hostScrollX, hostScrollY);
+    };
+    const rafId = requestAnimationFrame(sync);
+
+    if (typeof ResizeObserver === 'undefined') {
+      return () => cancelAnimationFrame(rafId);
+    }
+
+    const observer = new ResizeObserver(sync);
+    if (stageEl) observer.observe(stageEl);
+    if (vpEl) observer.observe(vpEl);
+    return () => {
+      cancelAnimationFrame(rafId);
+      observer.disconnect();
+    };
+  }, [
+    isFollower,
+    activeSession,
+    followerScrollOverride,
+    hostScrollX,
+    hostScrollY,
+    effectiveZoomPct,
+    fullscreenBoard,
+    applyScrollRatioToViewport,
+  ]);
+
+  const handleBoardViewportScroll = useCallback(() => {
+    if (isHost && activeSession && activeSession.status === 'En Vivo') {
+      scheduleHostScrollSync();
+      return;
+    }
+    if (isFollower && activeSession) {
+      if (applyingSyncedScrollRef.current || Date.now() < ignoreFollowerScrollUntilRef.current) {
+        return;
+      }
+      setFollowerScrollOverride(true);
+    }
+  }, [isHost, isFollower, activeSession, scheduleHostScrollSync]);
 
   const hasLoadedFile = useMemo(() => {
     if (draftFileName.trim().length > 0 || draftFileType !== 'blank') return true;
@@ -499,6 +696,8 @@ export const TeachingsView: React.FC<TeachingsViewProps> = ({
     setDraftSlideIdx(0);
     setDraftBoardZoom(100);
     setFollowerZoomOverride(null);
+    setFollowerScrollOverride(false);
+    resetLocalViewportScroll();
     setStatusBanner('Lista nueva pizarra de enseñanza. Puedes cargar un PDF o presentación o iniciar directamente.');
     setErrorMsg(null);
   };
@@ -587,6 +786,7 @@ export const TeachingsView: React.FC<TeachingsViewProps> = ({
       setDraftSlideIdx(0);
       setActiveDrawingPoints(null);
       setTextDraft(null);
+      resetLocalViewportScroll();
 
       if (activeSession && activeSession.hostUid === leader.uid) {
         await saveTeachingDeck({
@@ -629,6 +829,11 @@ export const TeachingsView: React.FC<TeachingsViewProps> = ({
           setDraftBoardZoom(clamped);
           try {
             await updateTeachingLiveState(activeSession.id, { boardZoom: clamped });
+            if (activeSession.status === 'En Vivo') {
+              setTimeout(() => {
+                flushHostScrollToFirestore(activeSession.id, true);
+              }, 200);
+            }
           } catch (err) {
             setErrorMsg(
               err instanceof Error
@@ -643,7 +848,7 @@ export const TeachingsView: React.FC<TeachingsViewProps> = ({
         setDraftBoardZoom(clamped);
       }
     },
-    [isViewingSession, activeSession, isHost]
+    [isViewingSession, activeSession, isHost, flushHostScrollToFirestore]
   );
 
   const handleStartTeaching = async () => {
@@ -722,18 +927,22 @@ export const TeachingsView: React.FC<TeachingsViewProps> = ({
       const clamped = Math.max(0, Math.min(displayedSlides.length - 1, nextIdx));
       if (isViewingSession && activeSession) {
         if (isHost) {
+          resetLocalViewportScroll();
           await updateTeachingLiveState(activeSession.id, {
             currentSlideIndex: clamped,
             pointerVisible: false,
+            boardScrollX: 0,
+            boardScrollY: 0,
           });
         } else {
           setFollowerSlideOffset(clamped);
         }
       } else {
         setDraftSlideIdx(clamped);
+        resetLocalViewportScroll();
       }
     },
-    [displayedSlides.length, isViewingSession, activeSession, isHost]
+    [displayedSlides.length, isViewingSession, activeSession, isHost, resetLocalViewportScroll]
   );
 
   const getNormalizedPointFromEvent = (
@@ -808,6 +1017,26 @@ export const TeachingsView: React.FC<TeachingsViewProps> = ({
   };
 
   const handleBoardPointerDown = async (e: React.PointerEvent<HTMLDivElement>) => {
+    if (tool === 'pan') {
+      if (e.pointerType === 'touch') return;
+      const vp = boardViewportRef.current;
+      if (!vp) return;
+      panDragRef.current = {
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        startLeft: vp.scrollLeft,
+        startTop: vp.scrollTop,
+      };
+      setIsPanDragging(true);
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Safe fallback
+      }
+      return;
+    }
+
     if (!canDraw) return;
     const pt = getNormalizedPointFromEvent(e);
     if (!pt) return;
@@ -837,6 +1066,15 @@ export const TeachingsView: React.FC<TeachingsViewProps> = ({
   };
 
   const handleBoardPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (tool === 'pan') {
+      const drag = panDragRef.current;
+      const vp = boardViewportRef.current;
+      if (!drag || drag.pointerId !== e.pointerId || !vp) return;
+      vp.scrollLeft = drag.startLeft - (e.clientX - drag.startX);
+      vp.scrollTop = drag.startTop - (e.clientY - drag.startY);
+      return;
+    }
+
     if (!canDraw) return;
     const pt = getNormalizedPointFromEvent(e);
     if (!pt) return;
@@ -869,6 +1107,25 @@ export const TeachingsView: React.FC<TeachingsViewProps> = ({
   };
 
   const handleBoardPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (tool === 'pan') {
+      const drag = panDragRef.current;
+      if (drag && drag.pointerId === e.pointerId) {
+        panDragRef.current = null;
+        setIsPanDragging(false);
+        try {
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+          }
+        } catch {
+          // Ignore
+        }
+        if (isHost && activeSession && activeSession.status === 'En Vivo') {
+          flushHostScrollToFirestore(activeSession.id, true);
+        }
+      }
+      return;
+    }
+
     if (tool === 'pointer') {
       if (isHost && activeSession && e.pointerType !== 'mouse') {
         void updateTeachingLiveState(activeSession.id, { pointerVisible: false });
@@ -1295,10 +1552,32 @@ export const TeachingsView: React.FC<TeachingsViewProps> = ({
                 followerZoomOverride !== (activeSession.boardZoom ?? 100) && (
                   <button
                     type="button"
-                    onClick={() => setFollowerZoomOverride(null)}
+                    onClick={() => {
+                      setFollowerZoomOverride(null);
+                      setFollowerScrollOverride(false);
+                      requestAnimationFrame(() =>
+                        applyScrollRatioToViewport(hostScrollX, hostScrollY)
+                      );
+                    }}
                     className="px-2.5 py-1.5 rounded-lg bg-[#0B1136] text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
                   >
                     Vista del discipulador ({activeSession.boardZoom ?? 100}%)
+                  </button>
+                )}
+
+              {isFollower &&
+                activeSession &&
+                activeSession.status === 'En Vivo' &&
+                followerScrollOverride && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFollowerScrollOverride(false);
+                      applyScrollRatioToViewport(hostScrollX, hostScrollY);
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg bg-emerald-700 text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
+                  >
+                    Seguir desplazamiento
                   </button>
                 )}
 
@@ -1337,6 +1616,15 @@ export const TeachingsView: React.FC<TeachingsViewProps> = ({
                       Puntero
                     </button>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => setTool('pan')}
+                    title="Arrastrar para desplazar la pizarra horizontal o verticalmente"
+                    className={activeToolButtonClass(tool === 'pan')}
+                  >
+                    <Hand className="w-3.5 h-3.5 shrink-0" />
+                    Mover
+                  </button>
                   <button
                     type="button"
                     onClick={() => setTool('pen')}
@@ -1465,16 +1753,19 @@ export const TeachingsView: React.FC<TeachingsViewProps> = ({
 
           {/* Interactive Slide + Vector Whiteboard Canvas */}
           <div
+            ref={boardViewportRef}
+            onScroll={handleBoardViewportScroll}
             className={`bg-slate-100 p-3 sm:p-4 flex-1 overflow-auto ${
               fullscreenBoard ? 'min-h-0' : 'max-h-[76vh]'
             }`}
           >
-            <div className="min-w-full min-h-full flex items-center justify-center">
+            <div className="w-fit min-w-full min-h-full flex">
               <div
                 ref={stageRef}
                 onPointerDown={handleBoardPointerDown}
                 onPointerMove={handleBoardPointerMove}
                 onPointerUp={handleBoardPointerUp}
+                onPointerCancel={handleBoardPointerUp}
                 onPointerLeave={() => {
                   if (tool === 'pointer' && isHost && activeSession?.pointerVisible) {
                     void updateTeachingLiveState(activeSession.id, { pointerVisible: false });
@@ -1490,14 +1781,20 @@ export const TeachingsView: React.FC<TeachingsViewProps> = ({
                 }
                 className={`relative shrink-0 ${
                   effectiveZoomPct === 100 ? 'w-full max-w-4xl' : ''
-                } mx-auto bg-white rounded-lg border border-slate-300 shadow-sm overflow-hidden select-none touch-none transition-[width] duration-150 ${
-                  canDraw
-                    ? tool === 'pointer'
-                      ? 'cursor-crosshair'
-                      : tool === 'text'
-                        ? 'cursor-text'
-                        : 'cursor-crosshair'
-                    : 'cursor-default'
+                } m-auto bg-white rounded-lg border border-slate-300 shadow-sm overflow-hidden select-none ${
+                  canDraw && tool !== 'pan' ? 'touch-none' : 'touch-auto'
+                } transition-[width] duration-150 ${
+                  tool === 'pan'
+                    ? isPanDragging
+                      ? 'cursor-grabbing'
+                      : 'cursor-grab'
+                    : canDraw
+                      ? tool === 'pointer'
+                        ? 'cursor-crosshair'
+                        : tool === 'text'
+                          ? 'cursor-text'
+                          : 'cursor-crosshair'
+                      : 'cursor-default'
                 } ${currentSlide?.imageDataUrl ? '' : 'aspect-video'}`}
               >
                 {currentSlide?.imageDataUrl ? (
@@ -1505,6 +1802,13 @@ export const TeachingsView: React.FC<TeachingsViewProps> = ({
                     src={currentSlide.imageDataUrl}
                     alt={currentSlide.title || `Diapositiva ${activeSlideIndex + 1}`}
                     draggable={false}
+                    onLoad={() => {
+                      if (isFollower && activeSession && !followerScrollOverride) {
+                        requestAnimationFrame(() =>
+                          applyScrollRatioToViewport(hostScrollX, hostScrollY)
+                        );
+                      }
+                    }}
                     style={{
                       maxHeight: effectiveZoomPct > 100 ? 'none' : '68vh',
                     }}
@@ -1573,6 +1877,7 @@ export const TeachingsView: React.FC<TeachingsViewProps> = ({
 
                 {activeDrawingPoints &&
                   tool !== 'pointer' &&
+                  tool !== 'pan' &&
                   tool !== 'text' &&
                   renderStrokeElement(
                     'active_preview',
@@ -1761,8 +2066,8 @@ export const TeachingsView: React.FC<TeachingsViewProps> = ({
               ) : (
                 <p className="text-xs text-slate-600 leading-relaxed">
                   Estás conectado en tiempo real a la enseñanza de{' '}
-                  <strong>{activeSession?.hostName}</strong>. Cada cambio de página, puntero o
-                  anotación aparecerá automáticamente en tu pantalla.
+                  <strong>{activeSession?.hostName}</strong>. Cada cambio de página, visibilidad,
+                  desplazamiento, puntero o anotación aparecerá automáticamente en tu pantalla.
                 </p>
               )}
             </div>

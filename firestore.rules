@@ -547,6 +547,7 @@ service cloud.firestore {
       ]) && data.keys().hasOnly([
         'hostUid', 'hostName', 'hostLevel', 'branch', 'title', 'fileName', 'fileType',
         'status', 'currentSlideIndex', 'totalSlides', 'allowDiscipleDraw', 'boardZoom',
+        'boardScrollX', 'boardScrollY',
         'pointerVisible', 'pointerX', 'pointerY', 'startedAtMs', 'notifiedCount',
         'createdAt', 'updatedAt'
       ]) &&
@@ -563,6 +564,8 @@ service cloud.firestore {
       data.currentSlideIndex < data.totalSlides &&
       data.allowDiscipleDraw is bool &&
       (!('boardZoom' in data) || (data.boardZoom is int && data.boardZoom >= 50 && data.boardZoom <= 250)) &&
+      (!('boardScrollX' in data) || (data.boardScrollX is number && data.boardScrollX >= 0 && data.boardScrollX <= 1)) &&
+      (!('boardScrollY' in data) || (data.boardScrollY is number && data.boardScrollY >= 0 && data.boardScrollY <= 1)) &&
       data.pointerVisible is bool &&
       data.pointerX is number && data.pointerX >= 0 && data.pointerX <= 1 &&
       data.pointerY is number && data.pointerY >= 0 && data.pointerY <= 1 &&

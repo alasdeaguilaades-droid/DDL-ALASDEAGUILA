@@ -1279,6 +1279,16 @@
           "minimum": 50,
           "maximum": 250
         },
+        "boardScrollX": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "boardScrollY": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
         "pointerVisible": {
           "type": "boolean"
         },

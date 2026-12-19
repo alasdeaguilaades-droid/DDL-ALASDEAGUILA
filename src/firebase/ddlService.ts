@@ -3022,6 +3022,8 @@ export async function saveTeachingDeck(params: {
             : typeof existingData.boardZoom === 'number'
               ? Math.max(50, Math.min(250, Math.round(existingData.boardZoom)))
               : 100,
+        boardScrollX: 0,
+        boardScrollY: 0,
         pointerVisible: false,
         pointerX: 0.5,
         pointerY: 0.5,
@@ -3041,6 +3043,8 @@ export async function saveTeachingDeck(params: {
         totalSlides: effectiveSlides.length,
         allowDiscipleDraw,
         boardZoom: resolvedBoardZoom,
+        boardScrollX: 0,
+        boardScrollY: 0,
         pointerVisible: false,
         pointerX: 0.5,
         pointerY: 0.5,
@@ -3236,6 +3240,8 @@ export async function updateTeachingLiveState(
     currentSlideIndex: number;
     allowDiscipleDraw: boolean;
     boardZoom: number;
+    boardScrollX: number;
+    boardScrollY: number;
     pointerVisible: boolean;
     pointerX: number;
     pointerY: number;
@@ -3257,6 +3263,12 @@ export async function updateTeachingLiveState(
   }
   if (patch.boardZoom !== undefined && Number.isFinite(patch.boardZoom)) {
     cleanPatch.boardZoom = Math.max(50, Math.min(250, Math.round(patch.boardZoom)));
+  }
+  if (patch.boardScrollX !== undefined && Number.isFinite(patch.boardScrollX)) {
+    cleanPatch.boardScrollX = Math.round(Math.max(0, Math.min(1, patch.boardScrollX)) * 10000) / 10000;
+  }
+  if (patch.boardScrollY !== undefined && Number.isFinite(patch.boardScrollY)) {
+    cleanPatch.boardScrollY = Math.round(Math.max(0, Math.min(1, patch.boardScrollY)) * 10000) / 10000;
   }
   if (patch.pointerVisible !== undefined) cleanPatch.pointerVisible = patch.pointerVisible;
   if (patch.pointerX !== undefined) {

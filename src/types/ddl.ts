@@ -450,8 +450,8 @@ export interface NotificationItem {
 
 export type TeachingFileType = 'pdf' | 'pptx' | 'image' | 'blank';
 export type TeachingStatus = 'Preparada' | 'En Vivo' | 'Finalizada';
-export type WhiteboardTool = 'pointer' | 'pen' | 'highlighter' | 'arrow' | 'rect' | 'text';
-export type PersistedStrokeTool = Exclude<WhiteboardTool, 'pointer'>;
+export type WhiteboardTool = 'pointer' | 'pan' | 'pen' | 'highlighter' | 'arrow' | 'rect' | 'text';
+export type PersistedStrokeTool = Exclude<WhiteboardTool, 'pointer' | 'pan'>;
 
 export interface TeachingSession {
   id: string;
@@ -467,6 +467,8 @@ export interface TeachingSession {
   totalSlides: number;
   allowDiscipleDraw: boolean;
   boardZoom?: number;
+  boardScrollX?: number;
+  boardScrollY?: number;
   pointerVisible: boolean;
   pointerX: number;
   pointerY: number;
