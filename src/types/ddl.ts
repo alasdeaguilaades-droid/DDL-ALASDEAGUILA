@@ -628,18 +628,48 @@ export function getIsoWeekKey(date: Date = new Date()): string {
   return `${temp.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
 }
 
-export function getRecentWeekKeys(count: number = 6): string[] {
+/**
+ * Returns the exact number of ISO 8601 weeks in a given year (52 or 53), using pure UTC math.
+ * In ISO 8601, December 28 always falls in the last week of its year.
+ */
+export function getIsoWeeksInYear(year: number): number {
+  const temp = new Date(Date.UTC(year, 11, 28));
+  const dayNum = temp.getUTCDay() || 7;
+  temp.setUTCDate(temp.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(temp.getUTCFullYear(), 0, 1));
+  return Math.ceil(((temp.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+}
+
+export function getRecentWeekKeys(count: number = 6, baseDate: Date = new Date()): string[] {
   const weeks: string[] = [];
-  const now = new Date();
   for (let i = 0; i < count; i++) {
-    const d = new Date(now);
-    d.setDate(now.getDate() - i * 7);
+    const d = new Date(baseDate);
+    d.setDate(baseDate.getDate() - i * 7);
     const key = getIsoWeekKey(d);
     if (!weeks.includes(key)) {
       weeks.push(key);
     }
   }
   return weeks;
+}
+
+/**
+ * Returns all ISO weeks of the current ISO year (e.g. 2026-W53 down to 2026-W01)
+ * plus any trailing prior-year weeks from the last 6 weeks for smooth year transitions.
+ */
+export function getAvailableWeekKeys(date: Date = new Date()): string[] {
+  const currentKey = getIsoWeekKey(date);
+  const currentYear = Number(currentKey.split('-W')[0]) || date.getFullYear();
+  const totalWeeks = getIsoWeeksInYear(currentYear);
+  const weekSet = new Set<string>();
+
+  for (let w = totalWeeks; w >= 1; w--) {
+    weekSet.add(`${currentYear}-W${String(w).padStart(2, '0')}`);
+  }
+  for (const rk of getRecentWeekKeys(6, date)) {
+    weekSet.add(rk);
+  }
+  return Array.from(weekSet).sort((a, b) => b.localeCompare(a));
 }
 
 export function formatWeekLabel(weekKey: string): string {

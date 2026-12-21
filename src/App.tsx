@@ -98,6 +98,7 @@ import {
   getLeadersSharingLevelCount,
   getMemberTestOverrideRemainingMs,
   getMonthKeyFromWeekKey,
+  getAvailableWeekKeys,
   getRecentMonthKeys,
   getRecentWeekKeys,
   isExemptLeadershipLevel,
@@ -164,7 +165,12 @@ function AppShell() {
 
   const [activeSection, setActiveSection] = useState<AppSection>('overview');
   const recentWeeks = useMemo(() => getRecentWeekKeys(6), []);
+  const availableWeeks = useMemo(() => getAvailableWeekKeys(), []);
   const [selectedWeek, setSelectedWeek] = useState<string>(() => getIsoWeekKey());
+  const watchedProgressWeeks = useMemo(
+    () => Array.from(new Set([...recentWeeks, selectedWeek])),
+    [recentWeeks, selectedWeek]
+  );
 
   // Modals
   const [memberModalOpen, setMemberModalOpen] = useState(false);
@@ -331,28 +337,33 @@ function AppShell() {
       (err) => setAsyncError(err)
     );
 
-    let unsubOwnRecord: (() => void) | undefined;
-    if (leaderProfile.linkedMemberId) {
-      unsubOwnRecord = subscribeToOwnLinkedRecord(
-        firebaseUser.uid,
-        leaderProfile.linkedMemberId,
-        recentWeeks,
-        setOwnMemberRecord,
-        setOwnProgressLogs,
-        (err) => setAsyncError(err)
-      );
-    } else {
-      setOwnMemberRecord(null);
-      setOwnProgressLogs([]);
-    }
-
     return () => {
       unsubMembers();
       unsubProgress();
       unsubEvidences();
-      if (unsubOwnRecord) unsubOwnRecord();
     };
-  }, [authReady, firebaseUser, leaderProfile, recentWeeks]);
+  }, [authReady, firebaseUser, leaderProfile]);
+
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !leaderProfile || !leaderProfile.linkedMemberId) {
+      setOwnMemberRecord(null);
+      setOwnProgressLogs([]);
+      return;
+    }
+
+    const unsubOwnRecord = subscribeToOwnLinkedRecord(
+      firebaseUser.uid,
+      leaderProfile.linkedMemberId,
+      watchedProgressWeeks,
+      setOwnMemberRecord,
+      setOwnProgressLogs,
+      (err) => setAsyncError(err)
+    );
+
+    return () => {
+      unsubOwnRecord();
+    };
+  }, [authReady, firebaseUser, leaderProfile, watchedProgressWeeks]);
 
   const directSponsoredFallbackIdsKey = useMemo(() => {
     if (!firebaseUser || !leaderProfile?.linkedMemberId) return '';
@@ -376,11 +387,11 @@ function AppShell() {
     const ids = directSponsoredFallbackIdsKey.split('|').filter(Boolean);
     const unsub = subscribeToSponsoredProgressFallback(
       ids,
-      recentWeeks,
+      watchedProgressWeeks,
       setSponsoredFallbackLogs
     );
     return () => unsub();
-  }, [authReady, firebaseUser, leaderProfile, directSponsoredFallbackIdsKey, recentWeeks]);
+  }, [authReady, firebaseUser, leaderProfile, directSponsoredFallbackIdsKey, watchedProgressWeeks]);
 
   const progressLogs = useMemo(() => {
     if (sponsoredFallbackLogs.length === 0) return baseProgressLogs;
@@ -1694,7 +1705,7 @@ function AppShell() {
         activeSection={activeSection}
         onSelectSection={setActiveSection}
         selectedWeek={selectedWeek}
-        availableWeeks={recentWeeks}
+        availableWeeks={availableWeeks}
         onChangeWeek={setSelectedWeek}
         onOpenNewMember={() => handleOpenNewMember('ROOT')}
         onSignOut={() => void signOut(auth)}
@@ -1791,7 +1802,7 @@ function AppShell() {
             ownMemberRecord={ownMemberRecord}
             ownProgressLogs={ownProgressLogs}
             selectedWeek={selectedWeek}
-            availableWeeks={recentWeeks}
+            availableWeeks={availableWeeks}
             onChangeWeek={setSelectedWeek}
             onSaveProgress={handleSaveWeeklyProgress}
             onSaveOwnProgress={handleSaveOwnProgress}
