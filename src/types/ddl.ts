@@ -611,6 +611,26 @@ export interface DevotionalPresence {
   updatedAt: Timestamp;
 }
 
+export interface DevotionalAttendance {
+  id: string;
+  devotionalId: string;
+  displayName: string;
+  role: 'host' | 'panelist' | 'viewer';
+  uid: string;
+  source: 'web_publica' | 'plataforma';
+  joinedAtMs: number;
+  createdAt: Timestamp;
+}
+
+export function normalizeAttendeeKey(displayName: string): string {
+  return displayName
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ');
+}
+
 export interface DevotionalMessage {
   id: string;
   devotionalId: string;

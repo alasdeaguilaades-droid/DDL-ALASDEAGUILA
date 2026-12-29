@@ -721,6 +721,26 @@ service cloud.firestore {
         canCreateDevotionalPresenceData(get(/databases/$(database)/documents/devotionals/$(devotionalId)).data, data);
     }
 
+    function canCreateDevotionalAttendanceData(devData, data) {
+      return devData.status == 'En Vivo' && (
+        (data.role == 'viewer' && data.uid == '') ||
+        (
+          isVerifiedUser() &&
+          data.uid == request.auth.uid &&
+          (
+            (data.role == 'host' && devData.hostUid == request.auth.uid) ||
+            (data.role == 'panelist' && isDevotionalPanelistData(devData)) ||
+            data.role == 'viewer'
+          )
+        )
+      );
+    }
+
+    function canCreateDevotionalAttendance(devotionalId, data) {
+      return existsAfter(/databases/$(database)/documents/devotionals/$(devotionalId)) &&
+        canCreateDevotionalAttendanceData(getAfter(/databases/$(database)/documents/devotionals/$(devotionalId)).data, data);
+    }
+
     function canPostDevotionalMessageData(devData, data) {
       return devData.status == 'En Vivo' && (
         data.kind == 'emoji' ||
@@ -840,6 +860,21 @@ service cloud.firestore {
       data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 50 &&
       data.lastSeenMs is int && data.lastSeenMs >= 0 &&
       data.updatedAt is timestamp;
+    }
+
+    function isValidDevotionalAttendance(data, devotionalId) {
+      return data.keys().hasAll([
+        'devotionalId', 'displayName', 'role', 'uid', 'source', 'joinedAtMs', 'createdAt'
+      ]) && data.keys().hasOnly([
+        'devotionalId', 'displayName', 'role', 'uid', 'source', 'joinedAtMs', 'createdAt'
+      ]) &&
+      isValidId(data.devotionalId) && data.devotionalId == devotionalId &&
+      data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 50 &&
+      data.role in ['host', 'panelist', 'viewer'] &&
+      data.uid is string && data.uid.size() <= 128 &&
+      data.source in ['web_publica', 'plataforma'] &&
+      data.joinedAtMs is int && data.joinedAtMs >= 0 &&
+      data.createdAt is timestamp;
     }
 
     function isValidDevotionalMessage(data, devotionalId) {
@@ -1849,6 +1884,20 @@ service cloud.firestore {
         allow delete: if isVerifiedUser() &&
           isValidId(devotionalId) &&
           (existing().uid == request.auth.uid || isDevotionalHost(devotionalId));
+      }
+
+      match /attendance/{attendanceId} {
+        allow get: if isValidId(devotionalId) && isValidId(attendanceId) &&
+          isVerifiedUser() && isDevotionalPanelist(devotionalId);
+        allow list: if isValidId(devotionalId) &&
+          isVerifiedUser() && isDevotionalPanelist(devotionalId);
+        allow create: if isValidId(devotionalId) &&
+          isValidId(attendanceId) &&
+          isValidDevotionalAttendance(incoming(), devotionalId) &&
+          incoming().createdAt == request.time &&
+          canCreateDevotionalAttendance(devotionalId, incoming());
+        allow update: if false;
+        allow delete: if isDevotionalHost(devotionalId);
       }
 
       match /messages/{messageId} {

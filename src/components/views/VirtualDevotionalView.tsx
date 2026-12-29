@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   Check,
+  ClipboardList,
   ExternalLink,
   Link2,
   Lock,
@@ -30,6 +31,7 @@ import {
   VirtualDevotional,
   VirtualDevotionalHostQualification,
 } from '../../types/ddl';
+import { DevotionalReportsPanel } from './DevotionalReportsPanel';
 import { VirtualDevotionalStage } from './VirtualDevotionalStage';
 
 interface VirtualDevotionalViewProps {
@@ -69,6 +71,7 @@ export const VirtualDevotionalView: React.FC<VirtualDevotionalViewProps> = ({
   const [managePanelistsOpen, setManagePanelistsOpen] = useState(false);
   const [managingUids, setManagingUids] = useState<string[]>([]);
   const [savingPanelists, setSavingPanelists] = useState(false);
+  const [showReports, setShowReports] = useState(false);
 
   const monthKey = getMonthKeyFromWeekKey(selectedWeek) || getCurrentMonthKey();
 
@@ -199,9 +202,10 @@ export const VirtualDevotionalView: React.FC<VirtualDevotionalViewProps> = ({
 
     setStarting(true);
     try {
-      const selectedParticipants = candidateParticipants.filter((c) =>
-        selectedUids.includes(c.uid)
-      );
+      const selectedParticipants =
+        transmissionMode === 'meet'
+          ? []
+          : candidateParticipants.filter((c) => selectedUids.includes(c.uid));
       const id = await createAndStartVirtualDevotional({
         host: leader,
         title,
@@ -255,6 +259,17 @@ export const VirtualDevotionalView: React.FC<VirtualDevotionalViewProps> = ({
     }
   };
 
+  // Reports sub-view inside Devocional Virtual
+  if (showReports) {
+    return (
+      <DevotionalReportsPanel
+        uid={leader.uid}
+        fallbackDevotionals={visibleDevotionals}
+        onBack={() => setShowReports(false)}
+      />
+    );
+  }
+
   // If inside an active live devotional room (wait until creation commit completes)
   if (!starting && activeDevotional) {
     const mode: 'host' | 'panelist' | 'viewer' =
@@ -266,6 +281,16 @@ export const VirtualDevotionalView: React.FC<VirtualDevotionalViewProps> = ({
 
     return (
       <div className="space-y-4">
+        <div className="flex items-center justify-end">
+          <button
+            type="button"
+            onClick={() => setShowReports(true)}
+            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+          >
+            <ClipboardList className="w-4 h-4 text-emerald-700" />
+            Reportes de devocionales
+          </button>
+        </div>
         {errorMsg && (
           <div className="p-3.5 rounded-lg border border-red-200 bg-red-50 text-xs text-red-800 flex items-center justify-between gap-2">
             <span>{errorMsg}</span>
@@ -397,6 +422,18 @@ export const VirtualDevotionalView: React.FC<VirtualDevotionalViewProps> = ({
   // Otherwise: Setup / Lobby view
   return (
     <div className="space-y-6">
+      {/* Top utility action bar with Reportes de devocionales button */}
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <button
+          type="button"
+          onClick={() => setShowReports(true)}
+          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-[#0B1136] bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
+        >
+          <ClipboardList className="w-4 h-4 text-emerald-700" />
+          Reportes de devocionales
+        </button>
+      </div>
+
       {/* Active Live Streams Banner if another qualified leader is transmitting */}
       {liveDevotionals.length > 0 && (
         <section className="bg-white border border-emerald-300 rounded-xl p-5 space-y-3">
@@ -482,9 +519,22 @@ export const VirtualDevotionalView: React.FC<VirtualDevotionalViewProps> = ({
                 Preparar Devocional Virtual (Seminario Web y Foro)
               </h2>
               <p className="text-xs text-slate-600">
-                Serás automáticamente el <strong>Anfitrión</strong>. Selecciona a los panelistas
-                participantes y presiona <strong>Iniciar Devocional Virtual</strong> para habilitar
-                la transmisión y el botón público <strong>VER Devocional Virtual</strong>.
+                {transmissionMode === 'meet' ? (
+                  <>
+                    Pega el enlace de <strong>Google Meet</strong> y presiona{' '}
+                    <strong>Iniciar Devocional Virtual</strong> para activar el botón público{' '}
+                    <strong>VER Devocional Virtual</strong>. Cada invitado escribirá su nombre,
+                    quedará guardado en <strong>Reportes de devocionales</strong> y entrará directo
+                    a Meet.
+                  </>
+                ) : (
+                  <>
+                    Serás automáticamente el <strong>Anfitrión</strong>. Selecciona a los
+                    panelistas participantes y presiona <strong>Iniciar Devocional Virtual</strong>{' '}
+                    para habilitar la transmisión y el botón público{' '}
+                    <strong>VER Devocional Virtual</strong>.
+                  </>
+                )}
               </p>
             </div>
             <div className="px-3 py-2 rounded-lg bg-slate-50 border border-slate-200 text-xs">
@@ -499,9 +549,15 @@ export const VirtualDevotionalView: React.FC<VirtualDevotionalViewProps> = ({
             </div>
           )}
 
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div
+            className={
+              transmissionMode === 'meet'
+                ? 'max-w-2xl space-y-4'
+                : 'grid grid-cols-1 lg:grid-cols-12 gap-6'
+            }
+          >
             {/* Left: Session Config */}
-            <div className="lg:col-span-5 space-y-4">
+            <div className={transmissionMode === 'meet' ? 'space-y-4' : 'lg:col-span-5 space-y-4'}>
               <div className="space-y-1.5">
                 <label htmlFor="dev-title" className="block text-xs font-semibold text-slate-700">
                   Título del Devocional Virtual
@@ -679,8 +735,9 @@ export const VirtualDevotionalView: React.FC<VirtualDevotionalViewProps> = ({
               </div>
             </div>
 
-            {/* Right: Participant / Panelist Selector */}
-            <div className="lg:col-span-7 flex flex-col border border-slate-200 rounded-xl overflow-hidden">
+            {/* Right: Participant / Panelist Selector (WebRTC integrated mode only) */}
+            {transmissionMode === 'webrtc' && (
+              <div className="lg:col-span-7 flex flex-col border border-slate-200 rounded-xl overflow-hidden">
               <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <Users className="w-4 h-4 text-[#0B1136]" />
@@ -780,6 +837,7 @@ export const VirtualDevotionalView: React.FC<VirtualDevotionalViewProps> = ({
                 )}
               </div>
             </div>
+            )}
           </div>
 
           <div className="pt-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">

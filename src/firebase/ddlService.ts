@@ -17,6 +17,7 @@ import {
 import {
   BranchInvitation,
   DEFAULT_FUND_DISTRIBUTION,
+  DevotionalAttendance,
   DevotionalMessage,
   DevotionalPanelist,
   DevotionalPresence,
@@ -40,6 +41,7 @@ import {
   MonthClosure,
   MonthlyFundPool,
   NetworkMember,
+  normalizeAttendeeKey,
   normalizeGoogleMeetUrl,
   NotificationItem,
   OfferingCategory,
@@ -3815,6 +3817,21 @@ export async function createAndStartVirtualDevotional(params: {
       updatedAt: serverTimestamp(),
     });
 
+    // Record host's permanent attendance automatically
+    const hostAttendanceName = clampString(hostName, VALIDATION_LIMITS.DEVOTIONAL_DISPLAY_NAME_MAX);
+    batch.set(doc(collection(db, 'devotionals', devotionalId, 'attendance')), {
+      devotionalId,
+      displayName:
+        hostAttendanceName.length >= VALIDATION_LIMITS.DEVOTIONAL_DISPLAY_NAME_MIN
+          ? hostAttendanceName
+          : 'Anfitrión',
+      role: 'host',
+      uid: host.uid,
+      source: 'plataforma',
+      joinedAtMs: Date.now(),
+      createdAt: serverTimestamp(),
+    });
+
     const notifTitle = clampString(
       `Devocional Virtual en Vivo: ${cleanTitle}`,
       VALIDATION_LIMITS.NOTIFICATION_TITLE_MAX
@@ -4046,6 +4063,159 @@ export async function endVirtualDevotional(devotionalId: string): Promise<void> 
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function recordDevotionalAttendance(params: {
+  devotionalId: string;
+  displayName: string;
+  role: 'host' | 'panelist' | 'viewer';
+  uid: string;
+  source: 'web_publica' | 'plataforma';
+}): Promise<void> {
+  const cleanName = clampString(
+    params.displayName || 'Invitado',
+    VALIDATION_LIMITS.DEVOTIONAL_DISPLAY_NAME_MAX
+  );
+  const safeName =
+    cleanName.length >= VALIDATION_LIMITS.DEVOTIONAL_DISPLAY_NAME_MIN ? cleanName : 'Invitado';
+  try {
+    await addDoc(collection(db, 'devotionals', params.devotionalId, 'attendance'), {
+      devotionalId: params.devotionalId,
+      displayName: safeName,
+      role: params.role,
+      uid: params.uid || '',
+      source: params.source,
+      joinedAtMs: Date.now(),
+      createdAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-blocking so guests are never prevented from joining the live Meet call
+  }
+}
+
+export async function fetchDevotionalReportHistory(uid: string): Promise<VirtualDevotional[]> {
+  const merged = new Map<string, VirtualDevotional>();
+  try {
+    const [hostedSnap, panelSnap] = await Promise.all([
+      getDocs(query(collection(db, 'devotionals'), where('hostUid', '==', uid), limit(50))),
+      getDocs(
+        query(collection(db, 'devotionals'), where('panelistUids', 'array-contains', uid), limit(50))
+      ),
+    ]);
+    for (const d of hostedSnap.docs) {
+      merged.set(d.id, { id: d.id, ...(d.data() as Omit<VirtualDevotional, 'id'>) });
+    }
+    for (const d of panelSnap.docs) {
+      merged.set(d.id, { id: d.id, ...(d.data() as Omit<VirtualDevotional, 'id'>) });
+    }
+    return Array.from(merged.values()).sort((a, b) => {
+      const aLive = a.status === 'En Vivo' ? 1 : 0;
+      const bLive = b.status === 'En Vivo' ? 1 : 0;
+      if (aLive !== bLive) return bLive - aLive;
+      const aTs = a.startedAtMs || (a.createdAt?.seconds ? a.createdAt.seconds * 1000 : 0);
+      const bTs = b.startedAtMs || (b.createdAt?.seconds ? b.createdAt.seconds * 1000 : 0);
+      return bTs - aTs;
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'devotionals');
+  }
+}
+
+export interface DevotionalReportAttendeeRow {
+  key: string;
+  displayName: string;
+  role: 'host' | 'panelist' | 'viewer';
+  source: 'web_publica' | 'plataforma';
+  firstJoinedAtMs: number;
+  entriesCount: number;
+}
+
+export async function fetchDevotionalAttendanceReport(
+  devotionalId: string
+): Promise<DevotionalReportAttendeeRow[]> {
+  const byKey = new Map<string, DevotionalReportAttendeeRow>();
+  const rankRole = (r: 'host' | 'panelist' | 'viewer') =>
+    r === 'host' ? 0 : r === 'panelist' ? 1 : 2;
+
+  const mergeEntry = (entry: {
+    displayName: string;
+    role: 'host' | 'panelist' | 'viewer';
+    uid: string;
+    source: 'web_publica' | 'plataforma';
+    joinedAtMs: number;
+  }) => {
+    const cleanName = (entry.displayName || 'Invitado').trim();
+    const key = entry.uid
+      ? `uid:${entry.uid}`
+      : `name:${normalizeAttendeeKey(cleanName) || 'invitado'}`;
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, {
+        key,
+        displayName: cleanName,
+        role: entry.role,
+        source: entry.source,
+        firstJoinedAtMs: entry.joinedAtMs || 0,
+        entriesCount: 1,
+      });
+    } else {
+      existing.entriesCount += 1;
+      if (rankRole(entry.role) < rankRole(existing.role)) {
+        existing.role = entry.role;
+      }
+      if (
+        entry.joinedAtMs > 0 &&
+        (existing.firstJoinedAtMs === 0 || entry.joinedAtMs < existing.firstJoinedAtMs)
+      ) {
+        existing.firstJoinedAtMs = entry.joinedAtMs;
+      }
+      if (entry.displayName.length > existing.displayName.length) {
+        existing.displayName = cleanName;
+      }
+    }
+  };
+
+  try {
+    const attSnap = await getDocs(
+      query(collection(db, 'devotionals', devotionalId, 'attendance'), limit(500))
+    );
+    if (!attSnap.empty) {
+      for (const d of attSnap.docs) {
+        const data = d.data() as Omit<DevotionalAttendance, 'id'>;
+        mergeEntry({
+          displayName: data.displayName,
+          role: data.role,
+          uid: data.uid || '',
+          source: data.source || 'web_publica',
+          joinedAtMs: data.joinedAtMs || (data.createdAt?.seconds ? data.createdAt.seconds * 1000 : 0),
+        });
+      }
+    } else {
+      // Fallback to presence collection for devotionals created before permanent attendance tracking
+      const presSnap = await getDocs(
+        query(collection(db, 'devotionals', devotionalId, 'presence'), limit(250))
+      );
+      for (const d of presSnap.docs) {
+        const data = d.data() as Omit<DevotionalPresence, 'id'>;
+        mergeEntry({
+          displayName: data.displayName,
+          role: data.role,
+          uid: data.uid || '',
+          source: data.uid ? 'plataforma' : 'web_publica',
+          joinedAtMs: data.lastSeenMs || (data.updatedAt?.seconds ? data.updatedAt.seconds * 1000 : 0),
+        });
+      }
+    }
+
+    return Array.from(byKey.values()).sort((a, b) => {
+      const roleDiff = rankRole(a.role) - rankRole(b.role);
+      if (roleDiff !== 0) return roleDiff;
+      if (a.firstJoinedAtMs !== b.firstJoinedAtMs) return a.firstJoinedAtMs - b.firstJoinedAtMs;
+      return a.displayName.localeCompare(b.displayName, 'es');
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, `devotionals/${devotionalId}/attendance`);
   }
 }
 

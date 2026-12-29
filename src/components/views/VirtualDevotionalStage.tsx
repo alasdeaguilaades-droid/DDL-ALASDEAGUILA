@@ -30,6 +30,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  recordDevotionalAttendance,
   sendDevotionalMessageOrEmoji,
   subscribeToDevotionalRoom,
   swapDevotionalStage,
@@ -57,6 +58,7 @@ interface VirtualDevotionalStageProps {
   onExit: () => void;
   onEndDevotional?: () => Promise<void>;
   onOpenManagePanelists?: () => void;
+  skipInitialAttendanceLog?: boolean;
 }
 
 function createUniqueSessionId(prefix: string): string {
@@ -360,6 +362,7 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
   onExit,
   onEndDevotional,
   onOpenManagePanelists,
+  skipInitialAttendanceLog = false,
 }) => {
   const [devotional, setDevotional] = useState<VirtualDevotional | null>(initialDevotional);
   const [panelists, setPanelists] = useState<DevotionalPanelist[]>([]);
@@ -418,6 +421,7 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const stageContainerRef = useRef<HTMLDivElement | null>(null);
   const unlockAudioCtxRef = useRef<AudioContext | null>(null);
+  const attendanceLoggedRef = useRef<string | null>(null);
   const guestNameRef = useRef(guestName);
   guestNameRef.current = guestName;
 
@@ -662,6 +666,38 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
       handlePageHide();
     };
   }, [devotionalId, isLive, roomConfirmed, mySessionId, isBroadcaster, viewerUid, effectiveRole, initialDisplayName]);
+
+  // Record permanent attendance once per session entry for Devotional Reports
+  useEffect(() => {
+    if (!devotionalId || !isLive || !roomConfirmed || skipInitialAttendanceLog) return;
+    if (attendanceLoggedRef.current === devotionalId) return;
+    // Host attendance is already recorded when starting the devotional
+    if (isHost && devotional?.hostUid === viewerUid) {
+      attendanceLoggedRef.current = devotionalId;
+      return;
+    }
+    const cleanName = (isBroadcaster ? initialDisplayName : guestNameRef.current).trim();
+    if (!cleanName || cleanName.toLowerCase() === 'invitado') return;
+    attendanceLoggedRef.current = devotionalId;
+    void recordDevotionalAttendance({
+      devotionalId,
+      displayName: cleanName,
+      role: effectiveRole,
+      uid: viewerUid || '',
+      source: viewerUid ? 'plataforma' : 'web_publica',
+    });
+  }, [
+    devotionalId,
+    isLive,
+    roomConfirmed,
+    skipInitialAttendanceLog,
+    isHost,
+    devotional?.hostUid,
+    viewerUid,
+    isBroadcaster,
+    initialDisplayName,
+    effectiveRole,
+  ]);
 
   // WebRTC Audio / Video / Screen Share Engine (disabled in Google Meet mode to save resources and Firestore writes)
   const webrtc = useDevotionalWebRTC({
@@ -1232,7 +1268,7 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
             </div>
           )}
 
-          {isHost && onOpenManagePanelists && (
+          {!isMeetMode && isHost && onOpenManagePanelists && (
             <button
               type="button"
               onClick={onOpenManagePanelists}

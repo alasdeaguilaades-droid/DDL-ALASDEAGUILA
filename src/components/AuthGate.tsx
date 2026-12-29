@@ -1,12 +1,24 @@
 import React, { useEffect, useState } from 'react';
 import { User, signInWithPopup, signOut } from 'firebase/auth';
-import { ArrowRight, Check, KeyRound, Lock, LogOut, Radio, ShieldCheck, Video, X } from 'lucide-react';
+import {
+  ArrowRight,
+  Check,
+  ExternalLink,
+  KeyRound,
+  Lock,
+  LogOut,
+  Radio,
+  ShieldCheck,
+  Video,
+  X,
+} from 'lucide-react';
 import { auth, googleProvider } from '../firebase/config';
 import {
   claimBranchInvitationAndRegisterPastor,
   claimInvitationAndRegisterLeader,
   lookupBranchInvitationByCode,
   lookupInvitationByCode,
+  recordDevotionalAttendance,
   subscribeToPublicLiveDevotionals,
 } from '../firebase/ddlService';
 import {
@@ -14,6 +26,7 @@ import {
   Invitation,
   LeaderProfile,
   LeadershipLevel,
+  normalizeGoogleMeetUrl,
   VALIDATION_LIMITS,
   VirtualDevotional,
 } from '../types/ddl';
@@ -71,9 +84,39 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   });
   const [guestNameDraft, setGuestNameDraft] = useState<string>('');
   const [guestNameError, setGuestNameError] = useState<string | null>(null);
+  const [guestAttendanceLoggedId, setGuestAttendanceLoggedId] = useState<string | null>(null);
 
   const hasVerifiedCode = Boolean(verifiedInvite || verifiedBranchInvite);
   const activePublicDevotional = publicLiveDevotionals[0] || null;
+  const safePublicMeetUrl = activePublicDevotional?.meetUrl
+    ? normalizeGoogleMeetUrl(activePublicDevotional.meetUrl)
+    : '';
+  const cleanGuestDraft = guestNameDraft
+    .trim()
+    .slice(0, VALIDATION_LIMITS.DEVOTIONAL_DISPLAY_NAME_MAX);
+  const isGuestDraftValid =
+    cleanGuestDraft.length >= VALIDATION_LIMITS.DEVOTIONAL_DISPLAY_NAME_MIN &&
+    cleanGuestDraft.toLowerCase() !== 'invitado';
+
+  const commitGuestEntryAndLog = (cleanName: string, devId: string) => {
+    setGuestViewerName(cleanName);
+    setGuestNameError(null);
+    setGuestAttendanceLoggedId(devId);
+    try {
+      window.sessionStorage.setItem('ddl_guest_viewer_name', cleanName);
+    } catch {
+      // Ignore storage errors
+    }
+    void recordDevotionalAttendance({
+      devotionalId: devId,
+      displayName: cleanName,
+      role: 'viewer',
+      uid: '',
+      source: 'web_publica',
+    });
+    setGuestNameModalOpen(false);
+    setWatchingDevotionalId(devId);
+  };
 
   const handleOpenPublicDevotionalPrompt = () => {
     if (!activePublicDevotional) return;
@@ -97,25 +140,13 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       setGuestNameModalOpen(false);
       return;
     }
-    const clean = guestNameDraft.trim().slice(0, VALIDATION_LIMITS.DEVOTIONAL_DISPLAY_NAME_MAX);
-    if (
-      clean.length < VALIDATION_LIMITS.DEVOTIONAL_DISPLAY_NAME_MIN ||
-      clean.toLowerCase() === 'invitado'
-    ) {
+    if (!isGuestDraftValid) {
       setGuestNameError(
         'Por favor escribe tu nombre (mínimo 2 caracteres) para entrar al devocional.'
       );
       return;
     }
-    setGuestViewerName(clean);
-    setGuestNameError(null);
-    try {
-      window.sessionStorage.setItem('ddl_guest_viewer_name', clean);
-    } catch {
-      // Ignore storage errors
-    }
-    setGuestNameModalOpen(false);
-    setWatchingDevotionalId(activePublicDevotional.id);
+    commitGuestEntryAndLog(cleanGuestDraft, activePublicDevotional.id);
   };
 
   useEffect(() => {
@@ -702,6 +733,9 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             mode="viewer"
             viewerUid=""
             initialDisplayName={guestViewerName || 'Invitado'}
+            skipInitialAttendanceLog={
+              guestAttendanceLoggedId === (watchedDevotional?.id || watchingDevotionalId)
+            }
             onExit={() => setWatchingDevotionalId(null)}
           />
         </main>
@@ -993,13 +1027,29 @@ export const AuthGate: React.FC<AuthGateProps> = ({
               >
                 Cancelar
               </button>
-              <button
-                type="submit"
-                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 transition-colors cursor-pointer"
-              >
-                <Video className="w-4 h-4 shrink-0" />
-                Entrar al Devocional
-              </button>
+              {safePublicMeetUrl && isGuestDraftValid ? (
+                <a
+                  href={safePublicMeetUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() =>
+                    commitGuestEntryAndLog(cleanGuestDraft, activePublicDevotional.id)
+                  }
+                  className="touch-manipulation inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 transition-colors cursor-pointer"
+                >
+                  <Video className="w-4 h-4 shrink-0" />
+                  Entrar a Google Meet
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                </a>
+              ) : (
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 transition-colors cursor-pointer"
+                >
+                  <Video className="w-4 h-4 shrink-0" />
+                  {safePublicMeetUrl ? 'Entrar a Google Meet' : 'Entrar al Devocional'}
+                </button>
+              )}
             </div>
           </form>
         </div>

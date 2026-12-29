@@ -1633,6 +1633,29 @@
         "updatedAt"
       ]
     },
+    "DevotionalAttendance": {
+      "title": "DevotionalAttendance",
+      "description": "Registro permanente de asistencia por persona para reportes de Devocionales Virtuales.",
+      "type": "object",
+      "properties": {
+        "devotionalId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 50 },
+        "role": { "type": "string", "enum": ["host", "panelist", "viewer"] },
+        "uid": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "source": { "type": "string", "enum": ["web_publica", "plataforma"] },
+        "joinedAtMs": { "type": "integer", "minimum": 0 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "devotionalId",
+        "displayName",
+        "role",
+        "uid",
+        "source",
+        "joinedAtMs",
+        "createdAt"
+      ]
+    },
     "DevotionalMessage": {
       "title": "DevotionalMessage",
       "description": "Mensajes cortos y reacciones con emojis religiosos visibles para anfitrión, panelistas y espectadores.",
@@ -1776,6 +1799,10 @@
     "/devotionals/{devotionalId}/presence/{sessionId}": {
       "schema": { "$ref": "#/entities/DevotionalPresence" },
       "description": "Sesiones activas conectadas (anfitrión, panelistas y espectadores)."
+    },
+    "/devotionals/{devotionalId}/attendance/{attendanceId}": {
+      "schema": { "$ref": "#/entities/DevotionalAttendance" },
+      "description": "Registro permanente de asistencia de invitados y miembros por cada transmisión."
     },
     "/devotionals/{devotionalId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/DevotionalMessage" },
