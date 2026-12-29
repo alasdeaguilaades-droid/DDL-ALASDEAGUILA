@@ -276,26 +276,28 @@ function applySenderEncodingParams(
   if (typeof sender.getParameters !== 'function' || typeof sender.setParameters !== 'function') {
     return;
   }
+  if (!sender.track) return;
   try {
     const params = sender.getParameters();
+    // Never synthesize encodings before SDP negotiation has populated them
     if (!params.encodings || params.encodings.length === 0) {
-      params.encodings = [{}];
+      return;
     }
     const enc = params.encodings[0] as ExtendedRtpEncoding;
     if (kind === 'audio') {
       enc.maxBitrate = 48_000;
-      enc.priority = 'high';
-      enc.networkPriority = 'high';
+      if ('priority' in enc) enc.priority = 'high';
+      if ('networkPriority' in enc) enc.networkPriority = 'high';
     } else if (isScreen) {
       enc.maxBitrate = 650_000;
       enc.maxFramerate = 12;
-      enc.priority = 'medium';
-      enc.networkPriority = 'medium';
+      if ('priority' in enc) enc.priority = 'medium';
+      if ('networkPriority' in enc) enc.networkPriority = 'medium';
     } else {
       enc.maxBitrate = 380_000;
       enc.maxFramerate = 24;
-      enc.priority = 'low';
-      enc.networkPriority = 'low';
+      if ('priority' in enc) enc.priority = 'low';
+      if ('networkPriority' in enc) enc.networkPriority = 'low';
     }
     void sender.setParameters(params).catch(() => {});
   } catch {
@@ -386,7 +388,7 @@ export function useDevotionalWebRTC(params: {
 
     const loadTurnCredentials = async () => {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 6500);
+      const timer = setTimeout(() => controller.abort(), 5000);
       try {
         const resp = await fetch('/api/turn-credentials', {
           method: 'GET',
@@ -498,14 +500,22 @@ export function useDevotionalWebRTC(params: {
         (t.mid === '1' && !t.sender.track && !t.receiver.track)
     );
 
-    const ensureDirection = (t: RTCRtpTransceiver) => {
-      if (t.direction !== 'stopped' && t.direction !== desiredDirection) {
+    const ensureDirection = (t: RTCRtpTransceiver): boolean => {
+      const needsUpdate =
+        t.direction !== 'stopped' &&
+        (t.direction !== desiredDirection ||
+          (t.currentDirection !== null &&
+            t.currentDirection !== undefined &&
+            t.currentDirection !== 'stopped' &&
+            t.currentDirection !== desiredDirection));
+      if (needsUpdate && t.direction !== desiredDirection) {
         try {
           t.direction = desiredDirection;
         } catch {
           // Ignore browsers disallowing direction updates in current state
         }
       }
+      return needsUpdate;
     };
 
     const setSenderStreamsSafe = (sender: RTCRtpSender, mediaStream: MediaStream | null) => {
@@ -522,18 +532,28 @@ export function useDevotionalWebRTC(params: {
       }
     };
 
-    let addedNewTransceiver = false;
+    const applySafeIfConnected = (sender: RTCRtpSender, kind: 'audio' | 'video', isScreen: boolean) => {
+      if (pc.connectionState === 'connected' || pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+        applySenderEncodingParams(sender, kind, isScreen);
+      }
+    };
+
+    let needsRenegotiation = false;
 
     if (desiredVideo) {
       if (videoTransceiver) {
-        ensureDirection(videoTransceiver);
+        const hadTrack = Boolean(videoTransceiver.sender.track);
+        const trackChanged = videoTransceiver.sender.track?.id !== desiredVideo.id;
+        const dirChanged = ensureDirection(videoTransceiver);
         await videoTransceiver.sender.replaceTrack(desiredVideo).catch(() => {});
         setSenderStreamsSafe(videoTransceiver.sender, stream);
-        applySenderEncodingParams(videoTransceiver.sender, 'video', isScreenVideo);
+        applySafeIfConnected(videoTransceiver.sender, 'video', isScreenVideo);
+        if (!hadTrack || trackChanged || dirChanged) {
+          needsRenegotiation = true;
+        }
       } else if (stream) {
-        const sender = pc.addTrack(desiredVideo, stream);
-        applySenderEncodingParams(sender, 'video', isScreenVideo);
-        addedNewTransceiver = true;
+        pc.addTrack(desiredVideo, stream);
+        needsRenegotiation = true;
       }
     } else if (videoTransceiver && videoTransceiver.sender.track) {
       await videoTransceiver.sender.replaceTrack(null).catch(() => {});
@@ -541,20 +561,23 @@ export function useDevotionalWebRTC(params: {
 
     if (desiredAudio) {
       if (audioTransceiver) {
-        ensureDirection(audioTransceiver);
+        const hadTrack = Boolean(audioTransceiver.sender.track);
+        const dirChanged = ensureDirection(audioTransceiver);
         await audioTransceiver.sender.replaceTrack(desiredAudio).catch(() => {});
         setSenderStreamsSafe(audioTransceiver.sender, stream);
-        applySenderEncodingParams(audioTransceiver.sender, 'audio', false);
+        applySafeIfConnected(audioTransceiver.sender, 'audio', false);
+        if (!hadTrack || dirChanged) {
+          needsRenegotiation = true;
+        }
       } else if (stream) {
-        const sender = pc.addTrack(desiredAudio, stream);
-        applySenderEncodingParams(sender, 'audio', false);
-        addedNewTransceiver = true;
+        pc.addTrack(desiredAudio, stream);
+        needsRenegotiation = true;
       }
     } else if (audioTransceiver && audioTransceiver.sender.track) {
       await audioTransceiver.sender.replaceTrack(null).catch(() => {});
     }
 
-    return addedNewTransceiver;
+    return needsRenegotiation;
   }, []);
 
   const syncAllPeersWithLocalMedia = useCallback(
@@ -775,6 +798,18 @@ export function useDevotionalWebRTC(params: {
             clearTimeout(entry.failedTimer);
             entry.failedTimer = null;
           }
+          if (myRoleRef.current === 'host' || myRoleRef.current === 'panelist') {
+            for (const sender of pc.getSenders()) {
+              if (sender.track?.kind === 'audio') {
+                applySenderEncodingParams(sender, 'audio', false);
+              } else if (sender.track?.kind === 'video') {
+                const isScreen = Boolean(
+                  screenStreamRef.current?.getVideoTracks().some((t) => t.id === sender.track?.id)
+                );
+                applySenderEncodingParams(sender, 'video', isScreen);
+              }
+            }
+          }
           setConnectionIssue(null);
           return;
         }
@@ -841,21 +876,15 @@ export function useDevotionalWebRTC(params: {
         const initialVideo = initialStream?.getVideoTracks()[0] ?? null;
         const initialAudio = initialStream?.getAudioTracks()[0] ?? null;
 
-        const isScreenVideo = Boolean(
-          initialVideo &&
-            screenStreamRef.current?.getVideoTracks().some((t) => t.id === initialVideo.id)
-        );
         entry.suppressNegotiation = true;
-        const videoTransceiver = pc.addTransceiver(initialVideo || 'video', {
+        pc.addTransceiver(initialVideo || 'video', {
           direction,
           ...(initialStream && initialVideo ? { streams: [initialStream] } : {}),
         });
-        const audioTransceiver = pc.addTransceiver(initialAudio || 'audio', {
+        pc.addTransceiver(initialAudio || 'audio', {
           direction,
           ...(initialStream && initialAudio ? { streams: [initialStream] } : {}),
         });
-        applySenderEncodingParams(videoTransceiver.sender, 'video', isScreenVideo);
-        applySenderEncodingParams(audioTransceiver.sender, 'audio', false);
         queueMicrotask(() => {
           entry.suppressNegotiation = false;
         });
@@ -980,6 +1009,35 @@ export function useDevotionalWebRTC(params: {
     closeAllPeers,
     disposePeerEntry,
   ]);
+
+  // Surface a retry prompt if a viewer stays connected to the room with no live media peer after 12s
+  useEffect(() => {
+    if (!devotionalId || !isLive || !iceServersReady || isBroadcaster) return;
+    if (activeBroadcasters.length === 0) return;
+
+    const timer = setTimeout(() => {
+      let hasConnectedPeer = false;
+      peersRef.current.forEach((entry) => {
+        if (
+          entry.pc.connectionState === 'connected' ||
+          entry.pc.iceConnectionState === 'connected' ||
+          entry.pc.iceConnectionState === 'completed'
+        ) {
+          hasConnectedPeer = true;
+        }
+      });
+      if (!hasConnectedPeer) {
+        setConnectionIssue((prev) =>
+          prev ||
+          (turnConfiguredRef.current
+            ? 'Aún no llega la señal de video y audio del anfitrión. Pulsa "Reintentar audio y video".'
+            : 'No se pudo conectar el video/audio entre redes distintas sin servidor puente (TURN). Pulsa "Reintentar audio y video" o configura TURN en Vercel.')
+        );
+      }
+    }, 12_000);
+
+    return () => clearTimeout(timer);
+  }, [devotionalId, isLive, iceServersReady, isBroadcaster, activeBroadcasters.length, mySessionId]);
 
   // Listen to incoming WebRTC signals addressed to mySessionId
   useEffect(() => {
