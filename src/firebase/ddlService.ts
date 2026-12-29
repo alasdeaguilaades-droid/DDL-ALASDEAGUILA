@@ -40,6 +40,7 @@ import {
   MonthClosure,
   MonthlyFundPool,
   NetworkMember,
+  normalizeGoogleMeetUrl,
   NotificationItem,
   OfferingCategory,
   OfferingRecord,
@@ -3722,6 +3723,7 @@ export async function createAndStartVirtualDevotional(params: {
   allowPanelistSwap?: boolean;
   allowViewerChat?: boolean;
   stageMode?: DevotionalStageMode;
+  meetUrl?: string;
   monthKey: string;
 }): Promise<string> {
   const {
@@ -3732,8 +3734,17 @@ export async function createAndStartVirtualDevotional(params: {
     allowPanelistSwap = true,
     allowViewerChat = true,
     stageMode = 'spotlight',
+    meetUrl = '',
     monthKey,
   } = params;
+
+  const trimmedRawMeetUrl = meetUrl.trim();
+  const normalizedMeetUrl = trimmedRawMeetUrl ? normalizeGoogleMeetUrl(trimmedRawMeetUrl) : '';
+  if (trimmedRawMeetUrl && !normalizedMeetUrl) {
+    throw new Error(
+      'El enlace de Google Meet no es válido. Debe comenzar con https://meet.google.com/...'
+    );
+  }
 
   const cleanTitle = clampString(
     params.title || 'Devocional Virtual DDL',
@@ -3782,6 +3793,7 @@ export async function createAndStartVirtualDevotional(params: {
       allowViewerChat,
       qualificationRefType,
       qualificationRefId: clampString(qualificationRefId, 140),
+      ...(normalizedMeetUrl ? { meetUrl: normalizedMeetUrl } : {}),
       startedAtMs: Date.now(),
       endedAtMs: 0,
       createdAt: serverTimestamp(),
@@ -3974,12 +3986,27 @@ export async function updateDevotionalRoomSettings(params: {
   stageMode?: DevotionalStageMode;
   allowPanelistSwap?: boolean;
   allowViewerChat?: boolean;
+  meetUrl?: string;
 }): Promise<void> {
   const path = `devotionals/${params.devotionalId}`;
   const patch: Record<string, unknown> = { updatedAt: serverTimestamp() };
   if (params.stageMode !== undefined) patch.stageMode = params.stageMode;
   if (params.allowPanelistSwap !== undefined) patch.allowPanelistSwap = params.allowPanelistSwap;
   if (params.allowViewerChat !== undefined) patch.allowViewerChat = params.allowViewerChat;
+  if (params.meetUrl !== undefined) {
+    const raw = params.meetUrl.trim();
+    if (!raw) {
+      patch.meetUrl = '';
+    } else {
+      const normalized = normalizeGoogleMeetUrl(raw);
+      if (!normalized) {
+        throw new Error(
+          'El enlace de Google Meet no es válido. Debe comenzar con https://meet.google.com/...'
+        );
+      }
+      patch.meetUrl = normalized;
+    }
+  }
   try {
     await updateDoc(doc(db, 'devotionals', params.devotionalId), patch);
   } catch (error) {

@@ -905,7 +905,9 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
             <p className="text-[11px] text-slate-500 leading-relaxed">
               {activePublicDevotional
-                ? `"${activePublicDevotional.title}" con ${activePublicDevotional.hostName}. Al entrar se te pedirá tu nombre para identificarte en el chat y reacciones.`
+                ? activePublicDevotional.meetUrl
+                  ? `"${activePublicDevotional.title}" con ${activePublicDevotional.hostName}. Al entrar se te pedirá tu nombre para registrar tu asistencia y abrir Google Meet con un toque.`
+                  : `"${activePublicDevotional.title}" con ${activePublicDevotional.hostName}. Al entrar se te pedirá tu nombre para identificarte en el chat y reacciones.`
                 : 'Este botón se habilitará automáticamente cuando comience la transmisión en vivo del Devocional Virtual.'}
             </p>
           </div>
@@ -950,8 +952,10 @@ export const AuthGate: React.FC<AuthGateProps> = ({
               <p className="text-xs text-slate-600 leading-relaxed">
                 Para entrar a{' '}
                 <strong className="text-slate-900">&ldquo;{activePublicDevotional.title}&rdquo;</strong>{' '}
-                escribe tu nombre. Así el anfitrión y los panelistas sabrán quién está conectado
-                cuando envíes un saludo o una reacción.
+                escribe tu nombre.{' '}
+                {activePublicDevotional.meetUrl
+                  ? 'Así quedará registrada tu asistencia antes de abrir Google Meet, y sabremos quién está conectado en el chat y reacciones.'
+                  : 'Así el anfitrión y los panelistas sabrán quién está conectado cuando envíes un saludo o una reacción.'}
               </p>
 
               <div className="space-y-1.5">

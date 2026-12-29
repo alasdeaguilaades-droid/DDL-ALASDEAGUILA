@@ -3,8 +3,12 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowLeftRight,
+  Check,
   Columns2,
+  Copy,
+  ExternalLink,
   LayoutGrid,
+  Link2,
   Loader2,
   Maximize2,
   Mic,
@@ -38,6 +42,7 @@ import {
   DevotionalPanelist,
   DevotionalPresence,
   formatLeadershipLevelLabel,
+  normalizeGoogleMeetUrl,
   RELIGIOUS_EMOJIS,
   VALIDATION_LIMITS,
   VirtualDevotional,
@@ -400,6 +405,9 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [pseudoFullscreen, setPseudoFullscreen] = useState(false);
   const [turnWarningDismissed, setTurnWarningDismissed] = useState(false);
+  const [meetCopied, setMeetCopied] = useState(false);
+  const [meetUrlDraft, setMeetUrlDraft] = useState('');
+  const [savingMeetUrl, setSavingMeetUrl] = useState(false);
   const [floatingEmojis, setFloatingEmojis] = useState<
     { id: string; emoji: string; senderName: string; offsetPct: number }[]
   >([]);
@@ -430,14 +438,23 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
   );
 
   const isLive = devotional?.status === 'En Vivo';
+  const safeMeetUrl = useMemo(
+    () => normalizeGoogleMeetUrl(devotional?.meetUrl || ''),
+    [devotional?.meetUrl]
+  );
+  const isMeetMode = Boolean(safeMeetUrl);
   const isHost = effectiveRole === 'host';
   const isPanelist = effectiveRole === 'panelist';
   const isBroadcaster = isHost || isPanelist;
-  const waitingViewerClick = effectiveRole === 'viewer' && !viewerJoinedStream;
-  const isViewerFullscreen = effectiveRole === 'viewer' && (isFullscreen || pseudoFullscreen);
+  const waitingViewerClick = !isMeetMode && effectiveRole === 'viewer' && !viewerJoinedStream;
+  const isViewerFullscreen = !isMeetMode && effectiveRole === 'viewer' && (isFullscreen || pseudoFullscreen);
   const canSwapStage = Boolean(
-    isLive && (isHost || (isPanelist && devotional?.allowPanelistSwap))
+    !isMeetMode && isLive && (isHost || (isPanelist && devotional?.allowPanelistSwap))
   );
+
+  useEffect(() => {
+    setMeetUrlDraft(devotional?.meetUrl || '');
+  }, [devotional?.meetUrl]);
 
   // Sync native browser fullscreen state (including Escape exit)
   useEffect(() => {
@@ -471,9 +488,9 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
     };
   }, [pseudoFullscreen]);
 
-  // Resume remote audio/video after backgrounding or screen dimming and keep screen awake while live
+  // Resume remote audio/video after backgrounding or screen dimming and keep screen awake while live (WebRTC mode only)
   useEffect(() => {
-    if (!isLive || !viewerJoinedStream) return;
+    if (!isLive || isMeetMode || !viewerJoinedStream) return;
 
     type WakeLockSentinelLike = { release: () => Promise<void> };
     type NavigatorWithWakeLock = Navigator & {
@@ -532,7 +549,7 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
         wakeLockSentinel = null;
       }
     };
-  }, [isLive, viewerJoinedStream, speakerMuted, autoplayBlocked]);
+  }, [isLive, isMeetMode, viewerJoinedStream, speakerMuted, autoplayBlocked]);
 
   // Subscribe to devotional room + panelists + presence + messages (gated on server-confirmed doc)
   useEffect(() => {
@@ -646,10 +663,10 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
     };
   }, [devotionalId, isLive, roomConfirmed, mySessionId, isBroadcaster, viewerUid, effectiveRole, initialDisplayName]);
 
-  // WebRTC Audio / Video / Screen Share Engine
+  // WebRTC Audio / Video / Screen Share Engine (disabled in Google Meet mode to save resources and Firestore writes)
   const webrtc = useDevotionalWebRTC({
     devotionalId,
-    isLive: Boolean(isLive && roomConfirmed),
+    isLive: Boolean(isLive && roomConfirmed && !isMeetMode),
     mySessionId,
     myUid: viewerUid,
     myRole: effectiveRole,
@@ -792,6 +809,44 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
     } finally {
       setEndingBusy(false);
       setEndingConfirm(false);
+    }
+  };
+
+  const handleCopyMeetUrl = async () => {
+    if (!safeMeetUrl) return;
+    try {
+      await navigator.clipboard.writeText(safeMeetUrl);
+      setMeetCopied(true);
+      setTimeout(() => setMeetCopied(false), 2500);
+    } catch {
+      setRoomError('No se pudo copiar automáticamente. Puedes copiar el enlace mostrado abajo.');
+    }
+  };
+
+  const handleSaveMeetUrlUpdate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!devotional || !isHost) return;
+    const normalized = normalizeGoogleMeetUrl(meetUrlDraft);
+    if (!normalized) {
+      setRoomError(
+        'El enlace de Google Meet no es válido. Debe comenzar con https://meet.google.com/...'
+      );
+      return;
+    }
+    setSavingMeetUrl(true);
+    setRoomError(null);
+    try {
+      await updateDevotionalRoomSettings({
+        devotionalId: devotional.id,
+        meetUrl: normalized,
+      });
+      setSettingsOpen(false);
+    } catch (err) {
+      setRoomError(
+        err instanceof Error ? err.message : 'No se pudo actualizar el enlace de Google Meet.'
+      );
+    } finally {
+      setSavingMeetUrl(false);
     }
   };
 
@@ -1100,27 +1155,29 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
             </span>
           )}
 
-          <button
-            type="button"
-            onClick={() => {
-              if (speakerMuted || autoplayBlocked) {
-                handleUnlockAudio();
-              } else {
-                setSpeakerMuted(true);
-              }
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-white/10 hover:bg-white/20 text-white rounded-lg transition-colors cursor-pointer"
-            title={speakerMuted || autoplayBlocked ? 'Activar sonido del seminario' : 'Silenciar sonido entrante'}
-          >
-            {speakerMuted || autoplayBlocked ? (
-              <VolumeX className="w-4 h-4 text-amber-300" />
-            ) : (
-              <Volume2 className="w-4 h-4" />
-            )}
-            <span>{speakerMuted || autoplayBlocked ? 'Activar audio' : 'Audio activo'}</span>
-          </button>
+          {!isMeetMode && (
+            <button
+              type="button"
+              onClick={() => {
+                if (speakerMuted || autoplayBlocked) {
+                  handleUnlockAudio();
+                } else {
+                  setSpeakerMuted(true);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-white/10 hover:bg-white/20 text-white rounded-lg transition-colors cursor-pointer"
+              title={speakerMuted || autoplayBlocked ? 'Activar sonido del seminario' : 'Silenciar sonido entrante'}
+            >
+              {speakerMuted || autoplayBlocked ? (
+                <VolumeX className="w-4 h-4 text-amber-300" />
+              ) : (
+                <Volume2 className="w-4 h-4" />
+              )}
+              <span>{speakerMuted || autoplayBlocked ? 'Activar audio' : 'Audio activo'}</span>
+            </button>
+          )}
 
-          {effectiveRole === 'viewer' && (
+          {!isMeetMode && effectiveRole === 'viewer' && (
             <button
               type="button"
               onClick={() => void handleToggleFullscreen()}
@@ -1241,48 +1298,92 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
 
       {/* Host Forum Permissions Drawer */}
       {isHost && settingsOpen && (
-        <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex flex-wrap items-center gap-6">
-            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={devotional.allowPanelistSwap}
-                onChange={(e) =>
-                  void updateDevotionalRoomSettings({
-                    devotionalId: devotional.id,
-                    allowPanelistSwap: e.target.checked,
-                  })
-                }
-                className="rounded border-slate-300 text-[#0B1136] focus:ring-blue-700"
-              />
-              Permitir que los panelistas intercambien pantalla en el foro
-            </label>
-            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={devotional.allowViewerChat}
-                onChange={(e) =>
-                  void updateDevotionalRoomSettings({
-                    devotionalId: devotional.id,
-                    allowViewerChat: e.target.checked,
-                  })
-                }
-                className="rounded border-slate-300 text-[#0B1136] focus:ring-blue-700"
-              />
-              Permitir mensajes cortos de espectadores invitados
-            </label>
+        <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex flex-wrap items-center gap-6">
+              {!isMeetMode && (
+                <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={devotional.allowPanelistSwap}
+                    onChange={(e) =>
+                      void updateDevotionalRoomSettings({
+                        devotionalId: devotional.id,
+                        allowPanelistSwap: e.target.checked,
+                      })
+                    }
+                    className="rounded border-slate-300 text-[#0B1136] focus:ring-blue-700"
+                  />
+                  Permitir que los panelistas intercambien pantalla en el foro
+                </label>
+              )}
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={devotional.allowViewerChat}
+                  onChange={(e) =>
+                    void updateDevotionalRoomSettings({
+                      devotionalId: devotional.id,
+                      allowViewerChat: e.target.checked,
+                    })
+                  }
+                  className="rounded border-slate-300 text-[#0B1136] focus:ring-blue-700"
+                />
+                Permitir mensajes cortos de espectadores invitados
+              </label>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(false)}
+              className="text-xs text-slate-500 hover:text-slate-800 cursor-pointer"
+            >
+              Cerrar
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => setSettingsOpen(false)}
-            className="text-xs text-slate-500 hover:text-slate-800 cursor-pointer"
-          >
-            Cerrar
-          </button>
+
+          {isMeetMode && (
+            <form
+              onSubmit={(e) => void handleSaveMeetUrlUpdate(e)}
+              className="pt-3 border-t border-slate-200 flex flex-col sm:flex-row sm:items-end gap-2.5"
+            >
+              <div className="flex-1 space-y-1">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label htmlFor="update-meet-url" className="text-xs font-semibold text-slate-800">
+                    Cambiar enlace de Google Meet en vivo
+                  </label>
+                  <a
+                    href="https://meet.google.com/new"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 hover:underline"
+                  >
+                    Crear reunión nueva
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
+                <input
+                  id="update-meet-url"
+                  type="url"
+                  maxLength={VALIDATION_LIMITS.DEVOTIONAL_MEET_URL_MAX}
+                  value={meetUrlDraft}
+                  onChange={(e) => setMeetUrlDraft(e.target.value)}
+                  placeholder="https://meet.google.com/abc-defg-hij"
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={savingMeetUrl}
+                className="px-4 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg disabled:opacity-55 whitespace-nowrap cursor-pointer"
+              >
+                {savingMeetUrl ? 'Guardando...' : 'Actualizar enlace'}
+              </button>
+            </form>
+          )}
         </div>
       )}
 
-      {isLive && isHost && webrtc.turnConfigured === false && !turnWarningDismissed && (
+      {!isMeetMode && isLive && isHost && webrtc.turnConfigured === false && !turnWarningDismissed && (
         <div className="p-3 rounded-lg border border-blue-200 bg-blue-50 text-xs text-slate-800 flex items-start justify-between gap-3">
           <div className="space-y-1">
             <div className="font-semibold text-[#0B1136]">
@@ -1342,7 +1443,7 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
         </div>
       )}
 
-      {autoplayBlocked && !speakerMuted && !waitingViewerClick && (
+      {!isMeetMode && autoplayBlocked && !speakerMuted && !waitingViewerClick && (
         <div className="p-3.5 rounded-xl border border-emerald-300 bg-emerald-50 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 text-xs text-emerald-950">
             <Volume2 className="w-4 h-4 text-emerald-700 shrink-0" />
@@ -1366,6 +1467,91 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
         {/* Stage + Controls */}
         <div className="xl:col-span-8 space-y-4">
+          {isMeetMode ? (
+            <div className="relative bg-gradient-to-br from-[#0B1136] via-[#111A4D] to-[#080D2B] text-white rounded-xl p-6 sm:p-10 border-2 border-emerald-500/85 space-y-6 overflow-hidden">
+              {/* Floating religious emoji reactions overlay */}
+              {floatingEmojis.length > 0 && (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-4 bottom-4 top-4 z-10 overflow-hidden"
+                >
+                  {floatingEmojis.map((item) => (
+                    <div
+                      key={item.id}
+                      style={{ left: `${item.offsetPct}%` }}
+                      className="absolute bottom-3 animate-pulse flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-900/85 border border-white/20 text-xs text-white shadow-lg"
+                    >
+                      <span className="text-lg leading-none">{item.emoji}</span>
+                      <span className="text-[10px] font-medium text-blue-100 max-w-[90px] truncate">
+                        {item.senderName}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="relative z-20 flex flex-col items-center text-center space-y-4 max-w-xl mx-auto">
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 text-[11px] font-bold uppercase tracking-wider bg-emerald-500/20 text-emerald-200 border border-emerald-400/40 rounded-md">
+                  <Video className="w-3.5 h-3.5" />
+                  Videollamada en Google Meet
+                </span>
+
+                <div className="space-y-2">
+                  <h3 className="text-xl sm:text-2xl font-bold tracking-tight text-white">
+                    {devotional.title}
+                  </h3>
+                  <p className="text-sm text-blue-100 leading-relaxed">
+                    {isHost
+                      ? 'La transmisión está activa en Google Meet. Comparte el enlace o toca el botón verde para abrir la videollamada.'
+                      : `Tu asistencia quedó registrada como "${isBroadcaster ? initialDisplayName : guestName}". Toca el botón verde para entrar a la videollamada en Google Meet.`}
+                  </p>
+                </div>
+
+                <div className="w-full pt-2 flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-3">
+                  <a
+                    href={safeMeetUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="touch-manipulation inline-flex items-center justify-center gap-2.5 px-7 py-3.5 text-sm sm:text-base font-bold text-white bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] rounded-xl shadow-lg transition-all"
+                  >
+                    <Video className="w-5 h-5 shrink-0" />
+                    Abrir Google Meet
+                    <ExternalLink className="w-4 h-4 shrink-0" />
+                  </a>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyMeetUrl()}
+                    className="touch-manipulation inline-flex items-center justify-center gap-2 px-5 py-3.5 text-sm font-semibold text-white bg-white/10 hover:bg-white/20 border border-white/20 rounded-xl transition-colors cursor-pointer"
+                  >
+                    {meetCopied ? (
+                      <>
+                        <Check className="w-4 h-4 text-emerald-300 shrink-0" />
+                        ¡Enlace copiado!
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-4 h-4 shrink-0" />
+                        Copiar enlace
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                <div className="w-full px-3.5 py-2.5 rounded-lg bg-black/25 border border-white/10 flex items-center justify-center gap-2 text-xs text-blue-200">
+                  <Link2 className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                  <span className="truncate font-mono">{safeMeetUrl}</span>
+                </div>
+
+                <p className="text-[11px] text-blue-200/85 leading-relaxed">
+                  {isHost
+                    ? 'Si la llamada gratuita llega a 60 minutos, puedes crear un enlace nuevo y actualizarlo desde el botón de configuración (engranaje) arriba.'
+                    : 'En celular se abrirá directamente la app de Google Meet. Puedes volver a esta pestaña cuando quieras para enviar saludos o emojis.'}
+                </p>
+              </div>
+            </div>
+          ) : (
+            <>
           <div
             ref={stageContainerRef}
             className={
@@ -1762,6 +1948,8 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
                 </div>
               )}
             </div>
+          )}
+            </>
           )}
         </div>
 

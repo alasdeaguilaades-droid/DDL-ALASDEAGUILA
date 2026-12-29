@@ -778,7 +778,7 @@ service cloud.firestore {
       ]) && data.keys().hasOnly([
         'hostUid', 'hostName', 'hostLevel', 'branch', 'title', 'topic', 'status',
         'stageMode', 'activeStageUid', 'panelistUids', 'allowPanelistSwap', 'allowViewerChat',
-        'qualificationRefType', 'qualificationRefId', 'startedAtMs', 'endedAtMs',
+        'qualificationRefType', 'qualificationRefId', 'meetUrl', 'startedAtMs', 'endedAtMs',
         'createdAt', 'updatedAt'
       ]) &&
       isValidId(data.hostUid) &&
@@ -795,6 +795,11 @@ service cloud.firestore {
       data.allowViewerChat is bool &&
       data.qualificationRefType in ['role', 'payout', 'closure_notification'] &&
       data.qualificationRefId is string && data.qualificationRefId.size() <= 140 &&
+      (!('meetUrl' in data) || (
+        data.meetUrl is string &&
+        data.meetUrl.size() <= 240 &&
+        (data.meetUrl == '' || data.meetUrl.matches('^https://meet\\.google\\.com/[a-zA-Z0-9_/-]+(\\?[a-zA-Z0-9_=&.%+-]*)?$'))
+      )) &&
       data.startedAtMs is int && data.startedAtMs >= 0 &&
       data.endedAtMs is int && data.endedAtMs >= 0 &&
       data.createdAt is timestamp &&

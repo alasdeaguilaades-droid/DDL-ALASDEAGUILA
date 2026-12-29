@@ -87,7 +87,40 @@ export const VALIDATION_LIMITS = {
   DEVOTIONAL_DISPLAY_NAME_MIN: 2,
   DEVOTIONAL_DISPLAY_NAME_MAX: 50,
   DEVOTIONAL_MESSAGE_MAX: 180,
+  DEVOTIONAL_MEET_URL_MAX: 240,
+  DEVOTIONAL_MEET_URL_REGEX: /^https:\/\/meet\.google\.com\/[a-zA-Z0-9_/-]+(\?[a-zA-Z0-9_=&.%+-]*)?$/,
 } as const;
+
+export function normalizeGoogleMeetUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const withScheme = /^https?:\/\//i.test(trimmed)
+    ? trimmed
+    : /^meet\.google\.com\//i.test(trimmed)
+      ? `https://${trimmed}`
+      : trimmed;
+  try {
+    const parsed = new URL(withScheme);
+    if (parsed.hostname.toLowerCase() !== 'meet.google.com') {
+      return '';
+    }
+    const normalized = `https://meet.google.com${parsed.pathname}${parsed.search}`;
+    if (
+      normalized.length > VALIDATION_LIMITS.DEVOTIONAL_MEET_URL_MAX ||
+      !VALIDATION_LIMITS.DEVOTIONAL_MEET_URL_REGEX.test(normalized)
+    ) {
+      return '';
+    }
+    return normalized;
+  } catch {
+    return '';
+  }
+}
+
+export function isValidGoogleMeetUrl(raw?: string | null): boolean {
+  if (!raw) return false;
+  return Boolean(normalizeGoogleMeetUrl(raw));
+}
 
 export interface LeaderProfile {
   uid: string;
@@ -545,6 +578,7 @@ export interface VirtualDevotional {
   allowViewerChat: boolean;
   qualificationRefType: DevotionalQualificationRefType;
   qualificationRefId: string;
+  meetUrl?: string;
   startedAtMs: number;
   endedAtMs: number;
   createdAt: Timestamp;

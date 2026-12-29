@@ -1543,6 +1543,13 @@
         "allowViewerChat": { "type": "boolean" },
         "qualificationRefType": { "type": "string", "enum": ["role", "payout", "closure_notification"] },
         "qualificationRefId": { "type": "string", "minLength": 0, "maxLength": 140 },
+        "meetUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 240,
+          "pattern": "^$|^https://meet\\.google\\.com/[a-zA-Z0-9_/-]+(\\?[a-zA-Z0-9_=&.%+-]*)?$",
+          "description": "Enlace opcional de Google Meet para transmitir el Devocional Virtual con estabilidad en grupos grandes."
+        },
         "startedAtMs": { "type": "integer", "minimum": 0 },
         "endedAtMs": { "type": "integer", "minimum": 0 },
         "createdAt": { "type": "string", "format": "date-time" },
