@@ -60,13 +60,68 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   const [formError, setFormError] = useState<string | null>(null);
   const [publicLiveDevotionals, setPublicLiveDevotionals] = useState<VirtualDevotional[]>([]);
   const [watchingDevotionalId, setWatchingDevotionalId] = useState<string | null>(null);
+  const [guestNameModalOpen, setGuestNameModalOpen] = useState(false);
+  const [guestViewerName, setGuestViewerName] = useState<string>(() => {
+    try {
+      const saved = window.sessionStorage.getItem('ddl_guest_viewer_name')?.trim() || '';
+      return saved.toLowerCase() === 'invitado' ? '' : saved;
+    } catch {
+      return '';
+    }
+  });
+  const [guestNameDraft, setGuestNameDraft] = useState<string>('');
+  const [guestNameError, setGuestNameError] = useState<string | null>(null);
 
   const hasVerifiedCode = Boolean(verifiedInvite || verifiedBranchInvite);
   const activePublicDevotional = publicLiveDevotionals[0] || null;
 
+  const handleOpenPublicDevotionalPrompt = () => {
+    if (!activePublicDevotional) return;
+    let initialDraft = guestViewerName.trim();
+    if (!initialDraft) {
+      try {
+        const saved = window.sessionStorage.getItem('ddl_guest_viewer_name')?.trim() || '';
+        if (saved.toLowerCase() !== 'invitado') initialDraft = saved;
+      } catch {
+        // Ignore storage errors
+      }
+    }
+    setGuestNameDraft(initialDraft);
+    setGuestNameError(null);
+    setGuestNameModalOpen(true);
+  };
+
+  const handleConfirmGuestJoin = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activePublicDevotional) {
+      setGuestNameModalOpen(false);
+      return;
+    }
+    const clean = guestNameDraft.trim().slice(0, VALIDATION_LIMITS.DEVOTIONAL_DISPLAY_NAME_MAX);
+    if (
+      clean.length < VALIDATION_LIMITS.DEVOTIONAL_DISPLAY_NAME_MIN ||
+      clean.toLowerCase() === 'invitado'
+    ) {
+      setGuestNameError(
+        'Por favor escribe tu nombre (mínimo 2 caracteres) para entrar al devocional.'
+      );
+      return;
+    }
+    setGuestViewerName(clean);
+    setGuestNameError(null);
+    try {
+      window.sessionStorage.setItem('ddl_guest_viewer_name', clean);
+    } catch {
+      // Ignore storage errors
+    }
+    setGuestNameModalOpen(false);
+    setWatchingDevotionalId(activePublicDevotional.id);
+  };
+
   useEffect(() => {
     if (authLoading || firebaseUser) {
       setWatchingDevotionalId(null);
+      setGuestNameModalOpen(false);
       return;
     }
     const unsub = subscribeToPublicLiveDevotionals(setPublicLiveDevotionals);
@@ -314,7 +369,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           <div className="space-y-6">
             <div className="w-24 h-24 rounded-xl overflow-hidden border border-white/15 bg-[#0B1136]">
               <img
-                src="/assets/aistudio/DDL_FONDO_GRUPO_Mesa_de_trabajo_1_5c6e9b1e.jpg"
+                src="/ddl-logo-sm.jpg"
                 alt="DDL Alas de Águila AD"
                 referrerPolicy="no-referrer"
                 className="w-full h-full object-cover"
@@ -610,7 +665,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-9 h-9 rounded-lg overflow-hidden border border-white/15 shrink-0 bg-[#0B1136]">
               <img
-                src="/assets/aistudio/DDL_FONDO_GRUPO_Mesa_de_trabajo_1_5c6e9b1e.jpg"
+                src="/ddl-logo-sm.jpg"
                 alt="DDL Alas de Águila AD"
                 referrerPolicy="no-referrer"
                 className="w-full h-full object-cover"
@@ -619,7 +674,8 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             <div className="min-w-0">
               <div className="text-sm font-bold truncate">DDL Alas de Águila AD</div>
               <div className="text-[11px] text-blue-200 truncate">
-                Invitado Espectador · Devocional Virtual
+                {guestViewerName ? `Espectador: ${guestViewerName}` : 'Invitado Espectador'} ·
+                Devocional Virtual
               </div>
             </div>
           </div>
@@ -645,7 +701,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             initialDevotional={watchedDevotional}
             mode="viewer"
             viewerUid=""
-            initialDisplayName="Invitado"
+            initialDisplayName={guestViewerName || 'Invitado'}
             onExit={() => setWatchingDevotionalId(null)}
           />
         </main>
@@ -669,7 +725,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
         <div className="my-8 flex flex-col items-center text-center space-y-6">
           <div className="w-full max-w-sm aspect-square rounded-2xl overflow-hidden border border-white/10 shadow-2xl">
             <img
-              src="/assets/aistudio/DDL_FONDO_GRUPO_Mesa_de_trabajo_1_5c6e9b1e.jpg"
+              src="/ddl-logo-md.jpg"
               alt="Emblema oficial DDL Alas de Águila Asambleas de Dios"
               referrerPolicy="no-referrer"
               className="w-full h-full object-cover"
@@ -836,9 +892,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             <button
               type="button"
               disabled={!activePublicDevotional}
-              onClick={() =>
-                activePublicDevotional && setWatchingDevotionalId(activePublicDevotional.id)
-              }
+              onClick={handleOpenPublicDevotionalPrompt}
               className={`w-full flex items-center justify-center gap-2.5 px-5 py-3 text-sm font-semibold rounded-lg border transition-colors whitespace-nowrap ${
                 activePublicDevotional
                   ? 'bg-emerald-700 text-white border-emerald-700 hover:bg-emerald-800 cursor-pointer'
@@ -851,12 +905,101 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
             <p className="text-[11px] text-slate-500 leading-relaxed">
               {activePublicDevotional
-                ? `"${activePublicDevotional.title}" con ${activePublicDevotional.hostName}. Entra como espectador invitado para ver el foro y enviar emojis religiosos o mensajes cortos.`
+                ? `"${activePublicDevotional.title}" con ${activePublicDevotional.hostName}. Al entrar se te pedirá tu nombre para identificarte en el chat y reacciones.`
                 : 'Este botón se habilitará automáticamente cuando comience la transmisión en vivo del Devocional Virtual.'}
             </p>
           </div>
         </div>
       </div>
+
+      {/* Modal: Guest Name Prompt before entering Public Live Devotional */}
+      {guestNameModalOpen && activePublicDevotional && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/65 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="guest-name-modal-title"
+          onClick={() => setGuestNameModalOpen(false)}
+        >
+          <form
+            onSubmit={handleConfirmGuestJoin}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white border border-slate-200 rounded-xl shadow-xl overflow-hidden"
+          >
+            <div className="px-5 py-4 bg-[#0B1136] text-white flex items-start justify-between gap-3">
+              <div className="space-y-0.5 min-w-0">
+                <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-emerald-300">
+                  <Radio className="w-3.5 h-3.5 text-red-400 animate-pulse shrink-0" />
+                  En Vivo ahora
+                </div>
+                <h2 id="guest-name-modal-title" className="text-base font-bold leading-tight">
+                  Ingresa tu nombre para unirte
+                </h2>
+              </div>
+              <button
+                type="button"
+                aria-label="Cerrar"
+                onClick={() => setGuestNameModalOpen(false)}
+                className="p-1 text-blue-200 hover:text-white rounded-md cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Para entrar a{' '}
+                <strong className="text-slate-900">&ldquo;{activePublicDevotional.title}&rdquo;</strong>{' '}
+                escribe tu nombre. Así el anfitrión y los panelistas sabrán quién está conectado
+                cuando envíes un saludo o una reacción.
+              </p>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="public-devotional-guest-name"
+                  className="block text-xs font-semibold text-slate-800"
+                >
+                  Tu nombre y apellido <span className="text-red-600">*</span>
+                </label>
+                <input
+                  id="public-devotional-guest-name"
+                  type="text"
+                  autoFocus
+                  autoComplete="name"
+                  maxLength={VALIDATION_LIMITS.DEVOTIONAL_DISPLAY_NAME_MAX}
+                  value={guestNameDraft}
+                  onChange={(e) => {
+                    setGuestNameDraft(e.target.value);
+                    if (guestNameError) setGuestNameError(null);
+                  }}
+                  placeholder="Ej. María López"
+                  className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:border-emerald-600"
+                />
+                {guestNameError && (
+                  <p className="text-xs font-medium text-red-700">{guestNameError}</p>
+                )}
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setGuestNameModalOpen(false)}
+                className="px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 transition-colors cursor-pointer"
+              >
+                <Video className="w-4 h-4 shrink-0" />
+                Entrar al Devocional
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };

@@ -42,34 +42,265 @@ function isFeatureBlockedByPolicy(feature: 'camera' | 'microphone'): boolean {
   return false;
 }
 
-function formatMediaDeviceError(kind: 'camera' | 'microphone', err: unknown): string {
-  const label = kind === 'camera' ? 'la cámara' : 'el micrófono';
-  const name = err instanceof DOMException ? err.name : err instanceof Error ? err.name : '';
-  const msg = err instanceof Error ? err.message : '';
-  const lowerMsg = msg.toLowerCase();
+function isInAppBrowser(): boolean {
+  try {
+    const ua = navigator.userAgent || '';
+    return /FBAN|FBAV|Instagram|WhatsApp|Line\/|MicroMessenger|BytedanceWebview|TikTok|;\s*wv\)/i.test(
+      ua
+    );
+  } catch {
+    return false;
+  }
+}
 
-  if (
+function isPermissionDeniedError(err: unknown): boolean {
+  const name = err instanceof DOMException ? err.name : err instanceof Error ? err.name : '';
+  const lowerMsg = (err instanceof Error ? err.message : '').toLowerCase();
+  return (
     name === 'NotAllowedError' ||
     name === 'PermissionDeniedError' ||
     name === 'SecurityError' ||
     lowerMsg.includes('permission denied') ||
     lowerMsg.includes('not allowed')
-  ) {
-    if (isFeatureBlockedByPolicy(kind)) {
-      return `El acceso a ${label} está bloqueado por la vista embebida actual. Recarga la página o abre la aplicación directamente en su pestaña del navegador y autoriza el permiso.`;
+  );
+}
+
+function isNotFoundError(err: unknown): boolean {
+  const name = err instanceof DOMException ? err.name : err instanceof Error ? err.name : '';
+  return name === 'NotFoundError' || name === 'DevicesNotFoundError';
+}
+
+function isHardwareBusyError(err: unknown): boolean {
+  const name = err instanceof DOMException ? err.name : err instanceof Error ? err.name : '';
+  return name === 'NotReadableError' || name === 'TrackStartError';
+}
+
+type LegacyNavigator = Navigator & {
+  getUserMedia?: (
+    constraints: MediaStreamConstraints,
+    success: (stream: MediaStream) => void,
+    error: (err: unknown) => void
+  ) => void;
+  webkitGetUserMedia?: LegacyNavigator['getUserMedia'];
+  mozGetUserMedia?: LegacyNavigator['getUserMedia'];
+};
+
+function requestUserMediaRaw(constraints: MediaStreamConstraints): Promise<MediaStream> {
+  if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
+    return navigator.mediaDevices.getUserMedia(constraints);
+  }
+  const nav = (typeof navigator !== 'undefined' ? navigator : null) as LegacyNavigator | null;
+  const legacyGetUserMedia =
+    nav?.getUserMedia || nav?.webkitGetUserMedia || nav?.mozGetUserMedia || null;
+  if (legacyGetUserMedia) {
+    return new Promise<MediaStream>((resolve, reject) => {
+      legacyGetUserMedia.call(nav, constraints, resolve, reject);
+    });
+  }
+  const err = new Error('UNSUPPORTED_MEDIA_DEVICES');
+  err.name = 'NotSupportedError';
+  return Promise.reject(err);
+}
+
+function requestUserMediaWithTimeout(
+  constraints: MediaStreamConstraints,
+  timeoutMs: number = 15000
+): Promise<MediaStream> {
+  return new Promise<MediaStream>((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      const err = new Error(`La solicitud tardó más de ${Math.round(timeoutMs / 1000)} segundos.`);
+      err.name = 'TimeoutError';
+      reject(err);
+    }, timeoutMs);
+
+    requestUserMediaRaw(constraints).then(
+      (stream) => {
+        clearTimeout(timer);
+        if (settled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        settled = true;
+        resolve(stream);
+      },
+      (err) => {
+        clearTimeout(timer);
+        if (settled) return;
+        settled = true;
+        reject(err);
+      }
+    );
+  });
+}
+
+function delayMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function acquireCameraStream(): Promise<MediaStream> {
+  const attempts: MediaStreamConstraints[] = [
+    {
+      video: { width: { ideal: 640 }, height: { ideal: 360 }, facingMode: 'user' },
+      audio: false,
+    },
+    { video: { facingMode: 'user' }, audio: false },
+    { video: true, audio: false },
+  ];
+
+  let lastErr: unknown = null;
+  for (let i = 0; i < attempts.length; i += 1) {
+    try {
+      const stream = await requestUserMediaWithTimeout(attempts[i], 15000);
+      if (stream.getVideoTracks().some((t) => t.readyState === 'live')) {
+        return stream;
+      }
+      stream.getTracks().forEach((t) => t.stop());
+      const noTrackErr = new Error('La cámara no entregó imagen activa.');
+      noTrackErr.name = 'TrackStartError';
+      lastErr = noTrackErr;
+    } catch (err) {
+      lastErr = err;
+      if (isPermissionDeniedError(err) || isNotFoundError(err)) {
+        throw err;
+      }
+      const name = err instanceof DOMException ? err.name : err instanceof Error ? err.name : '';
+      if (name === 'NotSupportedError' || name === 'TimeoutError') {
+        throw err;
+      }
+      if (isHardwareBusyError(err)) {
+        await delayMs(280);
+      }
     }
-    return `Permiso denegado para ${label}. Haz clic en el ícono de candado o cámara en la barra de direcciones de tu navegador, selecciona "Permitir" e inténtalo de nuevo.`;
+  }
+  throw lastErr || new Error('No se pudo activar la cámara.');
+}
+
+async function acquireMicStream(): Promise<MediaStream> {
+  const attempts: MediaStreamConstraints[] = [
+    {
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
+      video: false,
+    },
+    { audio: true, video: false },
+  ];
+
+  let lastErr: unknown = null;
+  for (let i = 0; i < attempts.length; i += 1) {
+    try {
+      const stream = await requestUserMediaWithTimeout(attempts[i], 15000);
+      if (stream.getAudioTracks().some((t) => t.readyState === 'live')) {
+        return stream;
+      }
+      stream.getTracks().forEach((t) => t.stop());
+      const noTrackErr = new Error('El micrófono no entregó señal de audio.');
+      noTrackErr.name = 'TrackStartError';
+      lastErr = noTrackErr;
+    } catch (err) {
+      lastErr = err;
+      if (isPermissionDeniedError(err) || isNotFoundError(err)) {
+        throw err;
+      }
+      const name = err instanceof DOMException ? err.name : err instanceof Error ? err.name : '';
+      if (name === 'NotSupportedError' || name === 'TimeoutError') {
+        throw err;
+      }
+      if (isHardwareBusyError(err)) {
+        await delayMs(280);
+      }
+    }
+  }
+  throw lastErr || new Error('No se pudo activar el micrófono.');
+}
+
+function formatMediaDeviceError(kind: 'camera' | 'microphone', err: unknown): string {
+  const label = kind === 'camera' ? 'la cámara' : 'el micrófono';
+  const name = err instanceof DOMException ? err.name : err instanceof Error ? err.name : '';
+  const msg = err instanceof Error ? err.message : '';
+  const inApp = isInAppBrowser();
+
+  if (typeof window !== 'undefined' && window.isSecureContext === false) {
+    return `Este navegador no permite activar ${label} porque la dirección no es segura (HTTPS). Ábrela desde https://ddl-alasdeaguila.vercel.app en Google Chrome.`;
   }
 
-  if (name === 'NotReadableError' || name === 'TrackStartError') {
-    return `No se pudo iniciar ${label} porque está siendo usada por otra aplicación o videollamada (como Google Meet o Zoom). Libera el dispositivo e inténtalo nuevamente.`;
+  if (name === 'NotSupportedError' || msg === 'UNSUPPORTED_MEDIA_DEVICES') {
+    return inApp
+      ? `El navegador interno (ej. WhatsApp/Facebook) bloquea ${label}. Toca el menú (⋮) y elige "Abrir en Chrome" o en tu navegador principal.`
+      : `Este navegador no admite activar ${label} aquí. Abre la aplicación en Google Chrome actualizado.`;
   }
 
-  if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
-    return `No se encontró ${kind === 'camera' ? 'ninguna cámara' : 'ningún micrófono'} conectado en este dispositivo.`;
+  if (name === 'TimeoutError') {
+    return `${label === 'la cámara' ? 'La cámara' : 'El micrófono'} tardó demasiado en responder en este celular. Cierra otras apps en segundo plano, recarga la página o reinicia el navegador y vuelve a intentar.`;
   }
 
-  return msg ? `No se pudo activar ${label}: ${msg}` : `No se pudo acceder a ${label} del dispositivo.`;
+  if (isPermissionDeniedError(err)) {
+    if (isFeatureBlockedByPolicy(kind)) {
+      return `El acceso a ${label} está bloqueado por la vista embebida actual. Abre la aplicación directamente en una pestaña de Google Chrome y autoriza el permiso.`;
+    }
+    if (inApp) {
+      return `El navegador interno de la app bloqueó ${label} aunque Chrome tenga permiso. Toca el menú (⋮) y selecciona "Abrir en Chrome".`;
+    }
+    return `El navegador bloqueó ${label}. Revisa en Ajustes del celular → Aplicaciones → Chrome → Permisos (y en el ícono de candado junto a la dirección web) que esté en "Permitir", luego recarga la página.`;
+  }
+
+  if (isHardwareBusyError(err)) {
+    return `No se pudo iniciar ${label} porque otra aplicación o pestaña la está ocupando (o el sistema del celular la dejó trabada). Cierra apps como WhatsApp/Meet/Cámara, bloquea/desbloquea el celular o reinicia Chrome e inténtalo de nuevo.`;
+  }
+
+  if (isNotFoundError(err)) {
+    return `No se encontró ${kind === 'camera' ? 'ninguna cámara' : 'ningún micrófono'} disponible en este dispositivo.`;
+  }
+
+  const codeHint = name ? ` (${name})` : '';
+  return msg
+    ? `No se pudo activar ${label}${codeHint}: ${msg}`
+    : `No se pudo acceder a ${label} del dispositivo${codeHint}.`;
+}
+
+type ExtendedRtpEncoding = RTCRtpEncodingParameters & {
+  priority?: 'very-low' | 'low' | 'medium' | 'high';
+  networkPriority?: 'very-low' | 'low' | 'medium' | 'high';
+};
+
+function applySenderEncodingParams(
+  sender: RTCRtpSender,
+  kind: 'audio' | 'video',
+  isScreen: boolean = false
+) {
+  if (typeof sender.getParameters !== 'function' || typeof sender.setParameters !== 'function') {
+    return;
+  }
+  try {
+    const params = sender.getParameters();
+    if (!params.encodings || params.encodings.length === 0) {
+      params.encodings = [{}];
+    }
+    const enc = params.encodings[0] as ExtendedRtpEncoding;
+    if (kind === 'audio') {
+      enc.maxBitrate = 48_000;
+      enc.priority = 'high';
+      enc.networkPriority = 'high';
+    } else if (isScreen) {
+      enc.maxBitrate = 650_000;
+      enc.maxFramerate = 12;
+      enc.priority = 'medium';
+      enc.networkPriority = 'medium';
+    } else {
+      enc.maxBitrate = 380_000;
+      enc.maxFramerate = 24;
+      enc.priority = 'low';
+      enc.networkPriority = 'low';
+    }
+    void sender.setParameters(params).catch(() => {});
+  } catch {
+    // Ignore unsupported encoding parameter fields on older mobile browsers
+  }
 }
 
 interface PeerEntry {
@@ -101,6 +332,8 @@ export function useDevotionalWebRTC(params: {
 
   const [cameraOn, setCameraOn] = useState(false);
   const [micOn, setMicOn] = useState(false);
+  const [cameraBusy, setCameraBusy] = useState(false);
+  const [micBusy, setMicBusy] = useState(false);
   const [screenSharing, setScreenSharing] = useState(false);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [connectionIssue, setConnectionIssue] = useState<string | null>(null);
@@ -111,6 +344,8 @@ export function useDevotionalWebRTC(params: {
 
   const cameraStreamRef = useRef<MediaStream | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
+  const cameraBusyRef = useRef(false);
+  const micBusyRef = useRef(false);
   const [localDisplayStream, setLocalDisplayStream] = useState<MediaStream | null>(null);
 
   const iceServersRef = useRef<RTCIceServer[]>([...getClientEnvTurnServers(), ...DEFAULT_STUN_SERVERS]);
@@ -121,6 +356,8 @@ export function useDevotionalWebRTC(params: {
   const signalQueuesRef = useRef<Map<string, Promise<void>>>(new Map());
   const processedSignalsRef = useRef<Set<string>>(new Set());
   const prevSessionIdRef = useRef<string>(mySessionId);
+  const mediaTickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastMediaTickAtRef = useRef<number>(0);
   const activePresencesRef = useRef<DevotionalPresence[]>(activePresences);
   activePresencesRef.current = activePresences;
 
@@ -149,7 +386,7 @@ export function useDevotionalWebRTC(params: {
 
     const loadTurnCredentials = async () => {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 3000);
+      const timer = setTimeout(() => controller.abort(), 6500);
       try {
         const resp = await fetch('/api/turn-credentials', {
           method: 'GET',
@@ -235,24 +472,41 @@ export function useDevotionalWebRTC(params: {
     return combined;
   }, [getCurrentCombinedStream]);
 
-  const syncTrackToPeer = useCallback(async (entry: PeerEntry, stream: MediaStream | null) => {
+  const syncTrackToPeer = useCallback(async (entry: PeerEntry, stream: MediaStream | null): Promise<boolean> => {
     const pc = entry.pc;
-    if (pc.signalingState === 'closed') return;
+    if (pc.signalingState === 'closed') return false;
 
     const desiredVideo = stream?.getVideoTracks()[0] ?? null;
     const desiredAudio = stream?.getAudioTracks()[0] ?? null;
+    const desiredDirection: RTCRtpTransceiverDirection =
+      entry.remoteRole === 'viewer' ? 'sendonly' : 'sendrecv';
+    const isScreenVideo = Boolean(
+      desiredVideo && screenStreamRef.current?.getVideoTracks().some((t) => t.id === desiredVideo.id)
+    );
 
     const transceivers = pc.getTransceivers();
     const videoTransceiver = transceivers.find(
       (t) =>
         t.sender.track?.kind === 'video' ||
-        t.receiver.track?.kind === 'video'
+        t.receiver.track?.kind === 'video' ||
+        (t.mid === '0' && !t.sender.track && !t.receiver.track)
     );
     const audioTransceiver = transceivers.find(
       (t) =>
         t.sender.track?.kind === 'audio' ||
-        t.receiver.track?.kind === 'audio'
+        t.receiver.track?.kind === 'audio' ||
+        (t.mid === '1' && !t.sender.track && !t.receiver.track)
     );
+
+    const ensureDirection = (t: RTCRtpTransceiver) => {
+      if (t.direction !== 'stopped' && t.direction !== desiredDirection) {
+        try {
+          t.direction = desiredDirection;
+        } catch {
+          // Ignore browsers disallowing direction updates in current state
+        }
+      }
+    };
 
     const setSenderStreamsSafe = (sender: RTCRtpSender, mediaStream: MediaStream | null) => {
       if (!mediaStream) return;
@@ -268,12 +522,18 @@ export function useDevotionalWebRTC(params: {
       }
     };
 
+    let addedNewTransceiver = false;
+
     if (desiredVideo) {
       if (videoTransceiver) {
+        ensureDirection(videoTransceiver);
         await videoTransceiver.sender.replaceTrack(desiredVideo).catch(() => {});
         setSenderStreamsSafe(videoTransceiver.sender, stream);
+        applySenderEncodingParams(videoTransceiver.sender, 'video', isScreenVideo);
       } else if (stream) {
-        pc.addTrack(desiredVideo, stream);
+        const sender = pc.addTrack(desiredVideo, stream);
+        applySenderEncodingParams(sender, 'video', isScreenVideo);
+        addedNewTransceiver = true;
       }
     } else if (videoTransceiver && videoTransceiver.sender.track) {
       await videoTransceiver.sender.replaceTrack(null).catch(() => {});
@@ -281,23 +541,30 @@ export function useDevotionalWebRTC(params: {
 
     if (desiredAudio) {
       if (audioTransceiver) {
+        ensureDirection(audioTransceiver);
         await audioTransceiver.sender.replaceTrack(desiredAudio).catch(() => {});
         setSenderStreamsSafe(audioTransceiver.sender, stream);
+        applySenderEncodingParams(audioTransceiver.sender, 'audio', false);
       } else if (stream) {
-        pc.addTrack(desiredAudio, stream);
+        const sender = pc.addTrack(desiredAudio, stream);
+        applySenderEncodingParams(sender, 'audio', false);
+        addedNewTransceiver = true;
       }
     } else if (audioTransceiver && audioTransceiver.sender.track) {
       await audioTransceiver.sender.replaceTrack(null).catch(() => {});
     }
+
+    return addedNewTransceiver;
   }, []);
 
   const syncAllPeersWithLocalMedia = useCallback(
-    async (stream: MediaStream | null) => {
-      const tasks: Promise<void>[] = [];
+    async (stream: MediaStream | null): Promise<boolean> => {
+      const tasks: Promise<boolean>[] = [];
       peersRef.current.forEach((entry) => {
         tasks.push(syncTrackToPeer(entry, stream));
       });
-      await Promise.all(tasks);
+      const results = await Promise.all(tasks);
+      return results.some(Boolean);
     },
     [syncTrackToPeer]
   );
@@ -358,44 +625,63 @@ export function useDevotionalWebRTC(params: {
     [mySessionId, handleSignalError]
   );
 
-  const publishMergedRemoteTrack = useCallback((remoteSessionId: string, track: MediaStreamTrack) => {
-    let targetStream = remoteStreamsRef.current.get(remoteSessionId);
-    let streamIsNew = false;
-    if (!targetStream) {
-      targetStream = new MediaStream();
-      streamIsNew = true;
+  const scheduleMediaTick = useCallback(() => {
+    const now = Date.now();
+    const minIntervalMs = 250;
+    const elapsed = now - lastMediaTickAtRef.current;
+    if (elapsed >= minIntervalMs) {
+      lastMediaTickAtRef.current = now;
+      if (mediaTickTimerRef.current) {
+        clearTimeout(mediaTickTimerRef.current);
+        mediaTickTimerRef.current = null;
+      }
+      setRemoteMediaTick((n) => n + 1);
+    } else if (!mediaTickTimerRef.current) {
+      mediaTickTimerRef.current = setTimeout(() => {
+        mediaTickTimerRef.current = null;
+        lastMediaTickAtRef.current = Date.now();
+        setRemoteMediaTick((n) => n + 1);
+      }, minIntervalMs - elapsed);
     }
+  }, []);
 
-    let trackListChanged = false;
-    for (const existing of targetStream.getTracks()) {
-      if (existing.kind === track.kind && existing.id !== track.id) {
-        targetStream.removeTrack(existing);
+  const publishMergedRemoteTrack = useCallback(
+    (remoteSessionId: string, track: MediaStreamTrack) => {
+      let targetStream = remoteStreamsRef.current.get(remoteSessionId);
+      let streamIsNew = false;
+      if (!targetStream) {
+        targetStream = new MediaStream();
+        streamIsNew = true;
+      }
+
+      let trackListChanged = false;
+      for (const existing of targetStream.getTracks()) {
+        if (existing.kind === track.kind && existing.id !== track.id) {
+          targetStream.removeTrack(existing);
+          trackListChanged = true;
+        }
+      }
+      if (!targetStream.getTracks().some((t) => t.id === track.id)) {
+        targetStream.addTrack(track);
         trackListChanged = true;
       }
-    }
-    if (!targetStream.getTracks().some((t) => t.id === track.id)) {
-      targetStream.addTrack(track);
-      trackListChanged = true;
-    }
 
-    const bumpTick = () => {
-      setRemoteMediaTick((n) => n + 1);
-    };
+      track.onunmute = scheduleMediaTick;
+      track.onmute = scheduleMediaTick;
+      track.onended = scheduleMediaTick;
 
-    track.onunmute = bumpTick;
-    track.onmute = bumpTick;
-    track.onended = bumpTick;
-
-    if (streamIsNew || trackListChanged) {
-      const nextStream = new MediaStream(targetStream.getTracks());
-      remoteStreamsRef.current.set(remoteSessionId, nextStream);
-      setRemoteStreams((prev) => ({
-        ...prev,
-        [remoteSessionId]: nextStream,
-      }));
-    }
-    bumpTick();
-  }, []);
+      if (streamIsNew || trackListChanged) {
+        const nextStream = new MediaStream(targetStream.getTracks());
+        remoteStreamsRef.current.set(remoteSessionId, nextStream);
+        setRemoteStreams((prev) => ({
+          ...prev,
+          [remoteSessionId]: nextStream,
+        }));
+      }
+      scheduleMediaTick();
+    },
+    [scheduleMediaTick]
+  );
 
   const disposePeerEntry = useCallback((sid: string, entry: PeerEntry) => {
     if (entry.disconnectTimer) {
@@ -430,7 +716,7 @@ export function useDevotionalWebRTC(params: {
 
       const pc = new RTCPeerConnection({
         iceServers: iceServersRef.current,
-        iceCandidatePoolSize: 4,
+        iceCandidatePoolSize: myRoleRef.current === 'viewer' ? 0 : 2,
         bundlePolicy: 'max-bundle',
         rtcpMuxPolicy: 'require',
       });
@@ -555,15 +841,21 @@ export function useDevotionalWebRTC(params: {
         const initialVideo = initialStream?.getVideoTracks()[0] ?? null;
         const initialAudio = initialStream?.getAudioTracks()[0] ?? null;
 
+        const isScreenVideo = Boolean(
+          initialVideo &&
+            screenStreamRef.current?.getVideoTracks().some((t) => t.id === initialVideo.id)
+        );
         entry.suppressNegotiation = true;
-        pc.addTransceiver(initialVideo || 'video', {
+        const videoTransceiver = pc.addTransceiver(initialVideo || 'video', {
           direction,
           ...(initialStream && initialVideo ? { streams: [initialStream] } : {}),
         });
-        pc.addTransceiver(initialAudio || 'audio', {
+        const audioTransceiver = pc.addTransceiver(initialAudio || 'audio', {
           direction,
           ...(initialStream && initialAudio ? { streams: [initialStream] } : {}),
         });
+        applySenderEncodingParams(videoTransceiver.sender, 'video', isScreenVideo);
+        applySenderEncodingParams(audioTransceiver.sender, 'audio', false);
         queueMicrotask(() => {
           entry.suppressNegotiation = false;
         });
@@ -795,13 +1087,19 @@ export function useDevotionalWebRTC(params: {
 
   useEffect(() => {
     return () => {
+      if (mediaTickTimerRef.current) {
+        clearTimeout(mediaTickTimerRef.current);
+        mediaTickTimerRef.current = null;
+      }
       stopAllLocalMedia();
       closeAllPeers();
     };
   }, [stopAllLocalMedia, closeAllPeers]);
 
   const toggleCamera = useCallback(async () => {
-    if (!isBroadcaster) return;
+    if (!isBroadcaster || cameraBusyRef.current) return;
+    cameraBusyRef.current = true;
+    setCameraBusy(true);
     setMediaError(null);
     try {
       if (cameraOn) {
@@ -818,23 +1116,7 @@ export function useDevotionalWebRTC(params: {
         const combined = rebuildLocalDisplayStream();
         await syncAllPeersWithLocalMedia(combined);
       } else {
-        if (!navigator.mediaDevices?.getUserMedia) {
-          throw new Error('Tu navegador no admite acceso a cámara en este contexto seguro.');
-        }
-        let stream: MediaStream;
-        try {
-          stream = await navigator.mediaDevices.getUserMedia({
-            video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
-            audio: false,
-          });
-        } catch (primaryErr) {
-          const primaryName = primaryErr instanceof DOMException ? primaryErr.name : '';
-          if (primaryName === 'OverconstrainedError' || primaryName === 'AbortError') {
-            stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
-          } else {
-            throw primaryErr;
-          }
-        }
+        const stream = await acquireCameraStream();
 
         if (!cameraStreamRef.current) {
           cameraStreamRef.current = stream;
@@ -850,18 +1132,25 @@ export function useDevotionalWebRTC(params: {
 
         setCameraOn(true);
         const combined = rebuildLocalDisplayStream();
-        await syncAllPeersWithLocalMedia(combined);
-        peersRef.current.forEach((entry) => {
-          void renegotiatePeer(entry);
-        });
+        const needsReneg = await syncAllPeersWithLocalMedia(combined);
+        if (needsReneg) {
+          peersRef.current.forEach((entry) => {
+            void renegotiatePeer(entry);
+          });
+        }
       }
     } catch (err) {
       setMediaError(formatMediaDeviceError('camera', err));
+    } finally {
+      cameraBusyRef.current = false;
+      setCameraBusy(false);
     }
   }, [isBroadcaster, cameraOn, rebuildLocalDisplayStream, syncAllPeersWithLocalMedia, renegotiatePeer]);
 
   const toggleMic = useCallback(async () => {
-    if (!isBroadcaster) return;
+    if (!isBroadcaster || micBusyRef.current) return;
+    micBusyRef.current = true;
+    setMicBusy(true);
     setMediaError(null);
     try {
       if (micOn) {
@@ -878,27 +1167,7 @@ export function useDevotionalWebRTC(params: {
         const combined = rebuildLocalDisplayStream();
         await syncAllPeersWithLocalMedia(combined);
       } else {
-        if (!navigator.mediaDevices?.getUserMedia) {
-          throw new Error('Tu navegador no admite micrófono en este contexto seguro.');
-        }
-        let stream: MediaStream;
-        try {
-          stream = await navigator.mediaDevices.getUserMedia({
-            audio: {
-              echoCancellation: true,
-              noiseSuppression: true,
-              autoGainControl: true,
-            },
-            video: false,
-          });
-        } catch (primaryErr) {
-          const primaryName = primaryErr instanceof DOMException ? primaryErr.name : '';
-          if (primaryName === 'OverconstrainedError' || primaryName === 'AbortError') {
-            stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-          } else {
-            throw primaryErr;
-          }
-        }
+        const stream = await acquireMicStream();
 
         if (!cameraStreamRef.current) {
           cameraStreamRef.current = stream;
@@ -913,13 +1182,18 @@ export function useDevotionalWebRTC(params: {
         }
         setMicOn(true);
         const combined = rebuildLocalDisplayStream();
-        await syncAllPeersWithLocalMedia(combined);
-        peersRef.current.forEach((entry) => {
-          void renegotiatePeer(entry);
-        });
+        const needsReneg = await syncAllPeersWithLocalMedia(combined);
+        if (needsReneg) {
+          peersRef.current.forEach((entry) => {
+            void renegotiatePeer(entry);
+          });
+        }
       }
     } catch (err) {
       setMediaError(formatMediaDeviceError('microphone', err));
+    } finally {
+      micBusyRef.current = false;
+      setMicBusy(false);
     }
   }, [isBroadcaster, micOn, rebuildLocalDisplayStream, syncAllPeersWithLocalMedia, renegotiatePeer]);
 
@@ -934,10 +1208,12 @@ export function useDevotionalWebRTC(params: {
         }
         setScreenSharing(false);
         const combined = rebuildLocalDisplayStream();
-        await syncAllPeersWithLocalMedia(combined);
-        peersRef.current.forEach((entry) => {
-          void renegotiatePeer(entry);
-        });
+        const needsReneg = await syncAllPeersWithLocalMedia(combined);
+        if (needsReneg) {
+          peersRef.current.forEach((entry) => {
+            void renegotiatePeer(entry);
+          });
+        }
         return true;
       }
 
@@ -960,19 +1236,23 @@ export function useDevotionalWebRTC(params: {
         screenStreamRef.current = null;
         setScreenSharing(false);
         const next = rebuildLocalDisplayStream();
-        void syncAllPeersWithLocalMedia(next).then(() => {
-          peersRef.current.forEach((entry) => {
-            void renegotiatePeer(entry);
-          });
+        void syncAllPeersWithLocalMedia(next).then((needsReneg) => {
+          if (needsReneg) {
+            peersRef.current.forEach((entry) => {
+              void renegotiatePeer(entry);
+            });
+          }
         });
       };
       screenStreamRef.current = display;
       setScreenSharing(true);
       const combined = rebuildLocalDisplayStream();
-      await syncAllPeersWithLocalMedia(combined);
-      peersRef.current.forEach((entry) => {
-        void renegotiatePeer(entry);
-      });
+      const needsReneg = await syncAllPeersWithLocalMedia(combined);
+      if (needsReneg) {
+        peersRef.current.forEach((entry) => {
+          void renegotiatePeer(entry);
+        });
+      }
       return true;
     } catch (err) {
       const name = err instanceof DOMException ? err.name : err instanceof Error ? err.name : '';
@@ -996,6 +1276,8 @@ export function useDevotionalWebRTC(params: {
   return {
     cameraOn,
     micOn,
+    cameraBusy,
+    micBusy,
     screenSharing,
     mediaError,
     connectionIssue,

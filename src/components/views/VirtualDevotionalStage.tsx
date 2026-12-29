@@ -1,9 +1,11 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowLeftRight,
   Columns2,
   LayoutGrid,
+  Loader2,
   Maximize2,
   Mic,
   MicOff,
@@ -100,26 +102,57 @@ const HiddenRemoteAudioPlayer: React.FC<HiddenRemoteAudioPlayerProps> = ({
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const effectiveMuted = speakerMuted || autoplayBlocked;
 
-  useEffect(() => {
-    const el = audioRef.current;
-    if (!el) return;
-    if (el.srcObject !== stream) {
-      el.srcObject = stream;
-    }
-    el.muted = effectiveMuted;
+  const tryPlay = useCallback(
+    (force: boolean) => {
+      const el = audioRef.current;
+      if (!el || !stream) return;
+      const hasLiveAudio = stream.getAudioTracks().some((t) => t.readyState === 'live');
+      if (!hasLiveAudio) return;
+      if (!force && !el.paused) return;
 
-    if (stream && stream.getAudioTracks().length > 0) {
-      void el.play().catch(() => {
-        if (!effectiveMuted) {
+      void el.play().catch((err: unknown) => {
+        const errName =
+          err instanceof DOMException ? err.name : err instanceof Error ? err.name : '';
+        if (errName === 'NotAllowedError' && !effectiveMuted) {
           el.muted = true;
           onAutoplayBlocked?.();
           void el.play().catch(() => {});
         }
       });
-    }
-  }, [stream, effectiveMuted, audioUnlockTick, mediaTick, onAutoplayBlocked]);
+    },
+    [stream, effectiveMuted, onAutoplayBlocked]
+  );
 
-  return <audio ref={audioRef} autoPlay playsInline muted={effectiveMuted} className="hidden" />;
+  useEffect(() => {
+    const el = audioRef.current;
+    if (!el) return;
+    const srcChanged = el.srcObject !== stream;
+    const muteChanged = el.muted !== effectiveMuted;
+    if (srcChanged) {
+      el.srcObject = stream;
+    }
+    el.muted = effectiveMuted;
+    if (!effectiveMuted) {
+      el.volume = 1;
+    }
+
+    if (stream && (srcChanged || muteChanged || el.paused)) {
+      tryPlay(srcChanged || muteChanged);
+    }
+  }, [stream, effectiveMuted, audioUnlockTick, mediaTick, tryPlay]);
+
+  return (
+    <audio
+      ref={audioRef}
+      autoPlay
+      playsInline
+      data-local="false"
+      muted={effectiveMuted}
+      onCanPlay={() => tryPlay(false)}
+      onLoadedMetadata={() => tryPlay(false)}
+      className="sr-only"
+    />
+  );
 };
 
 const VideoTilePlayer: React.FC<VideoTilePlayerProps> = ({
@@ -145,24 +178,43 @@ const VideoTilePlayer: React.FC<VideoTilePlayerProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const effectiveMuted = muted || speakerMuted || autoplayBlocked;
 
-  useEffect(() => {
-    const el = videoRef.current;
-    if (!el) return;
-    if (el.srcObject !== stream) {
-      el.srcObject = stream;
-    }
-    el.muted = effectiveMuted;
+  const tryPlay = useCallback(
+    (force: boolean) => {
+      const el = videoRef.current;
+      if (!el || !stream) return;
+      if (!force && !el.paused) return;
 
-    if (stream) {
-      void el.play().catch(() => {
-        if (!effectiveMuted) {
+      const hasLiveAudio = stream.getAudioTracks().some((t) => t.readyState === 'live');
+      void el.play().catch((err: unknown) => {
+        const errName =
+          err instanceof DOMException ? err.name : err instanceof Error ? err.name : '';
+        if (errName === 'NotAllowedError' && !effectiveMuted && hasLiveAudio) {
           el.muted = true;
           onAutoplayBlocked?.();
           void el.play().catch(() => {});
         }
       });
+    },
+    [stream, effectiveMuted, onAutoplayBlocked]
+  );
+
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    const srcChanged = el.srcObject !== stream;
+    const muteChanged = el.muted !== effectiveMuted;
+    if (srcChanged) {
+      el.srcObject = stream;
     }
-  }, [stream, effectiveMuted, hasActiveVideo, audioUnlockTick, mediaTick, onAutoplayBlocked]);
+    el.muted = effectiveMuted;
+    if (!effectiveMuted) {
+      el.volume = 1;
+    }
+
+    if (stream && (srcChanged || muteChanged || el.paused)) {
+      tryPlay(srcChanged || muteChanged);
+    }
+  }, [stream, effectiveMuted, hasActiveVideo, audioUnlockTick, mediaTick, tryPlay]);
 
   const showVideoElement = Boolean(stream && stream.getVideoTracks().length > 0 && hasActiveVideo);
   const initials = name
@@ -191,6 +243,8 @@ const VideoTilePlayer: React.FC<VideoTilePlayerProps> = ({
         playsInline
         data-local={muted ? 'true' : 'false'}
         muted={effectiveMuted}
+        onCanPlay={() => tryPlay(false)}
+        onLoadedMetadata={() => tryPlay(false)}
         className={`absolute inset-0 w-full h-full ${
           screenSharing ? 'object-contain bg-slate-950' : 'object-cover'
         } ${showVideoElement ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
@@ -289,13 +343,25 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
 
   const [guestName, setGuestName] = useState<string>(() => {
     if (mode !== 'viewer') return initialDisplayName;
+    const propClean = initialDisplayName?.trim() || '';
+    if (propClean && propClean.toLowerCase() !== 'invitado') {
+      return propClean;
+    }
     try {
       const saved = window.sessionStorage.getItem('ddl_guest_viewer_name');
-      return saved || initialDisplayName || 'Invitado';
+      return saved || propClean || 'Invitado';
     } catch {
-      return initialDisplayName || 'Invitado';
+      return propClean || 'Invitado';
     }
   });
+
+  useEffect(() => {
+    if (mode !== 'viewer' || viewerUid) return;
+    const propClean = initialDisplayName?.trim() || '';
+    if (propClean && propClean.toLowerCase() !== 'invitado') {
+      setGuestName(propClean);
+    }
+  }, [mode, viewerUid, initialDisplayName]);
 
   const [messageInput, setMessageInput] = useState('');
   const [sendingMsg, setSendingMsg] = useState(false);
@@ -307,6 +373,7 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
   const [audioUnlockTick, setAudioUnlockTick] = useState(0);
   const [reconnectTick, setReconnectTick] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [attendeesOpen, setAttendeesOpen] = useState(false);
   const [roomConfirmed, setRoomConfirmed] = useState(false);
   const [viewerJoinedStream, setViewerJoinedStream] = useState<boolean>(() => mode !== 'viewer');
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -321,8 +388,13 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
   const emojiTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const stageContainerRef = useRef<HTMLDivElement | null>(null);
+  const unlockAudioCtxRef = useRef<AudioContext | null>(null);
   const guestNameRef = useRef(guestName);
   guestNameRef.current = guestName;
+
+  const handleAutoplayBlocked = useCallback(() => {
+    setAutoplayBlocked(true);
+  }, []);
 
   const effectiveRole: 'host' | 'panelist' | 'viewer' = useMemo(() => {
     if (!devotional) return mode;
@@ -377,6 +449,69 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [pseudoFullscreen]);
+
+  // Resume remote audio/video after backgrounding or screen dimming and keep screen awake while live
+  useEffect(() => {
+    if (!isLive || !viewerJoinedStream) return;
+
+    type WakeLockSentinelLike = { release: () => Promise<void> };
+    type NavigatorWithWakeLock = Navigator & {
+      wakeLock?: { request: (type: 'screen') => Promise<WakeLockSentinelLike> };
+    };
+
+    let wakeLockSentinel: WakeLockSentinelLike | null = null;
+    let disposed = false;
+
+    const requestWakeLock = async () => {
+      const nav = navigator as NavigatorWithWakeLock;
+      if (!nav.wakeLock || document.visibilityState !== 'visible' || disposed) return;
+      try {
+        if (wakeLockSentinel) return;
+        const sentinel = await nav.wakeLock.request('screen');
+        if (disposed) {
+          await sentinel.release().catch(() => {});
+          return;
+        }
+        wakeLockSentinel = sentinel;
+      } catch {
+        // Wake lock unsupported or blocked by low-power mode
+      }
+    };
+
+    const resumeMediaElements = () => {
+      if (speakerMuted || autoplayBlocked) return;
+      document.querySelectorAll('video, audio').forEach((mediaEl) => {
+        const el = mediaEl as HTMLMediaElement;
+        if (el.dataset.local === 'true') return;
+        if (el.srcObject && el.paused) {
+          el.muted = false;
+          el.volume = 1;
+          void el.play().catch(() => {});
+        }
+      });
+      setAudioUnlockTick((n) => n + 1);
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        resumeMediaElements();
+        void requestWakeLock();
+      } else {
+        wakeLockSentinel = null;
+      }
+    };
+
+    void requestWakeLock();
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      disposed = true;
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      if (wakeLockSentinel) {
+        void wakeLockSentinel.release().catch(() => {});
+        wakeLockSentinel = null;
+      }
+    };
+  }, [isLive, viewerJoinedStream, speakerMuted, autoplayBlocked]);
 
   // Subscribe to devotional room + panelists + presence + messages (gated on server-confirmed doc)
   useEffect(() => {
@@ -435,10 +570,17 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
       if (p.role === 'host' || p.role === 'panelist') panelCount += 1;
       else viewerCount += 1;
     });
+    const list = Array.from(uniqueSessions.values()).sort((a, b) => {
+      const rank = (r: DevotionalPresence['role']) => (r === 'host' ? 0 : r === 'panelist' ? 1 : 2);
+      const diff = rank(a.role) - rank(b.role);
+      if (diff !== 0) return diff;
+      return (a.displayName || '').localeCompare(b.displayName || '', 'es');
+    });
     return {
       total: uniqueSessions.size,
       panelCount,
       viewerCount,
+      list,
     };
   }, [activePresences, isLive, mySessionId, devotionalId, viewerUid, effectiveRole, guestName, nowMs]);
 
@@ -493,12 +635,16 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
     activePresences,
   });
 
-  // Clean up all pending floating emoji timers only on unmount
+  // Clean up pending floating emoji timers and audio unlock context on unmount
   useEffect(() => {
     const timers = emojiTimersRef.current;
     return () => {
       timers.forEach((timerId) => clearTimeout(timerId));
       timers.clear();
+      if (unlockAudioCtxRef.current && unlockAudioCtxRef.current.state !== 'closed') {
+        void unlockAudioCtxRef.current.close().catch(() => {});
+        unlockAudioCtxRef.current = null;
+      }
     };
   }, []);
 
@@ -713,10 +859,34 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
     setAutoplayBlocked(false);
     setSpeakerMuted(false);
     setAudioUnlockTick((n) => n + 1);
+
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (AudioCtx) {
+        if (!unlockAudioCtxRef.current || unlockAudioCtxRef.current.state === 'closed') {
+          unlockAudioCtxRef.current = new AudioCtx();
+        }
+        const ctx = unlockAudioCtxRef.current;
+        if (ctx.state === 'suspended') {
+          void ctx.resume().catch(() => {});
+        }
+        const buffer = ctx.createBuffer(1, 1, 22050);
+        const source = ctx.createBufferSource();
+        source.buffer = buffer;
+        source.connect(ctx.destination);
+        source.start(0);
+      }
+    } catch {
+      // Ignore Web Audio API restrictions
+    }
+
     document.querySelectorAll('video, audio').forEach((mediaEl) => {
       const el = mediaEl as HTMLMediaElement;
       if (el.dataset.local !== 'true') {
         el.muted = false;
+        el.volume = 1;
         void el.play().catch(() => {});
       }
     });
@@ -826,10 +996,67 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
               <span className="w-2 h-2 rounded-full bg-white animate-pulse" />
               EN VIVO
             </span>
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 text-[11px] font-mono font-semibold bg-white/10 text-blue-100 rounded-md tabular-nums">
-              <Users className="w-3.5 h-3.5" />
-              Conectados: {connectedCounts.total}
-            </span>
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setAttendeesOpen((prev) => !prev)}
+                aria-expanded={attendeesOpen}
+                title="Ver quiénes están conectados"
+                className="inline-flex items-center gap-1.5 px-2.5 py-0.5 text-[11px] font-mono font-semibold bg-white/10 hover:bg-white/20 text-blue-100 rounded-md tabular-nums transition-colors cursor-pointer"
+              >
+                <Users className="w-3.5 h-3.5" />
+                Conectados: {connectedCounts.total}
+              </button>
+
+              {attendeesOpen && (
+                <div className="absolute left-0 top-full mt-2 z-40 w-64 bg-white text-slate-900 border border-slate-200 rounded-xl shadow-xl overflow-hidden">
+                  <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-slate-800">
+                      Conectados ahora ({connectedCounts.total})
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Cerrar lista de conectados"
+                      onClick={() => setAttendeesOpen(false)}
+                      className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="max-h-56 overflow-y-auto divide-y divide-slate-100">
+                    {connectedCounts.list.map((person) => {
+                      const roleText =
+                        person.role === 'host'
+                          ? 'Anfitrión'
+                          : person.role === 'panelist'
+                            ? 'Panelista'
+                            : 'Espectador';
+                      return (
+                        <div
+                          key={person.sessionId}
+                          className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                        >
+                          <span className="font-medium text-slate-800 truncate">
+                            {person.displayName || 'Invitado'}
+                          </span>
+                          <span
+                            className={`text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0 ${
+                              person.role === 'host'
+                                ? 'bg-amber-100 text-amber-800'
+                                : person.role === 'panelist'
+                                  ? 'bg-blue-100 text-blue-800'
+                                  : 'bg-emerald-50 text-emerald-700'
+                            }`}
+                          >
+                            {roleText}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
             <span className="text-xs text-blue-200 truncate">
               Anfitrión: <strong className="text-white">{devotional.hostName}</strong> (
               {formatLeadershipLevelLabel(devotional.hostLevel)})
@@ -1070,6 +1297,7 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
                 type="button"
                 onClick={() => {
                   webrtc.clearConnectionIssue();
+                  setAutoplayBlocked(false);
                   setReconnectTick((n) => n + 1);
                 }}
                 className="px-3 py-1.5 text-xs font-semibold text-white bg-[#0B1136] hover:bg-blue-950 rounded-md cursor-pointer"
@@ -1128,7 +1356,7 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
           >
             {/* Explicit centered Ver Ahora gate for viewers to unlock browser video & audio autoplay */}
             {waitingViewerClick && (
-              <div className="absolute inset-0 z-30 rounded-xl bg-slate-950/80 backdrop-blur-[2px] flex flex-col items-center justify-center p-6 text-center gap-4">
+              <div className="absolute inset-0 z-30 rounded-xl bg-slate-950/90 flex flex-col items-center justify-center p-6 text-center gap-4">
                 <div className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-bold bg-red-600 text-white rounded-md">
                   <span className="w-2 h-2 rounded-full bg-white animate-pulse" />
                   TRANSMISIÓN EN VIVO
@@ -1195,7 +1423,7 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
                       canSwap={false}
                       large={true}
                       fullscreenFit={isViewerFullscreen}
-                      onAutoplayBlocked={() => setAutoplayBlocked(true)}
+                      onAutoplayBlocked={handleAutoplayBlocked}
                       onSwapToStage={() => {}}
                     />
                   );
@@ -1213,7 +1441,7 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
                       autoplayBlocked={autoplayBlocked}
                       audioUnlockTick={audioUnlockTick}
                       mediaTick={webrtc.remoteMediaTick}
-                      onAutoplayBlocked={() => setAutoplayBlocked(true)}
+                      onAutoplayBlocked={handleAutoplayBlocked}
                     />
                   );
                 })}
@@ -1317,7 +1545,7 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
                       isOnStage={true}
                       canSwap={false}
                       large={true}
-                      onAutoplayBlocked={() => setAutoplayBlocked(true)}
+                      onAutoplayBlocked={handleAutoplayBlocked}
                       onSwapToStage={() => {}}
                     />
                   );
@@ -1344,7 +1572,7 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
                           screenSharing={media.screenSharing}
                           isOnStage={false}
                           canSwap={canSwapStage}
-                          onAutoplayBlocked={() => setAutoplayBlocked(true)}
+                          onAutoplayBlocked={handleAutoplayBlocked}
                           onSwapToStage={() => void handleSwapStage(p.uid, true)}
                         />
                       );
@@ -1382,7 +1610,7 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
                       isOnStage={devotional.activeStageUid === p.uid}
                       canSwap={canSwapStage}
                       large={effectivePanelists.length === 1}
-                      onAutoplayBlocked={() => setAutoplayBlocked(true)}
+                      onAutoplayBlocked={handleAutoplayBlocked}
                       onSwapToStage={() => void handleSwapStage(p.uid, true)}
                     />
                   );
@@ -1393,61 +1621,109 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
 
           {/* Broadcaster Controls Dock (Host & Selected Panelists only) */}
           {isBroadcaster && (
-            <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => void webrtc.toggleCamera()}
-                  className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
-                    webrtc.cameraOn
-                      ? 'bg-[#0B1136] text-white border-[#0B1136]'
-                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-                  }`}
-                >
-                  {webrtc.cameraOn ? <Video className="w-4 h-4" /> : <VideoOff className="w-4 h-4" />}
-                  {webrtc.cameraOn ? 'Cámara Activa' : 'Activar Cámara'}
-                </button>
+            <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={webrtc.cameraBusy}
+                    onClick={() => void webrtc.toggleCamera()}
+                    className={`touch-manipulation inline-flex items-center gap-2 px-3.5 py-2.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer disabled:opacity-65 disabled:cursor-wait ${
+                      webrtc.cameraOn
+                        ? 'bg-[#0B1136] text-white border-[#0B1136]'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50 active:bg-slate-100'
+                    }`}
+                  >
+                    {webrtc.cameraBusy ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : webrtc.cameraOn ? (
+                      <Video className="w-4 h-4" />
+                    ) : (
+                      <VideoOff className="w-4 h-4" />
+                    )}
+                    {webrtc.cameraBusy
+                      ? webrtc.cameraOn
+                        ? 'Apagando cámara...'
+                        : 'Activando cámara...'
+                      : webrtc.cameraOn
+                        ? 'Cámara Activa'
+                        : 'Activar Cámara'}
+                  </button>
 
-                <button
-                  type="button"
-                  onClick={() => void webrtc.toggleMic()}
-                  className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
-                    webrtc.micOn
-                      ? 'bg-emerald-700 text-white border-emerald-700'
-                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-                  }`}
-                >
-                  {webrtc.micOn ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
-                  {webrtc.micOn ? 'Micrófono Activo' : 'Activar Micrófono'}
-                </button>
+                  <button
+                    type="button"
+                    disabled={webrtc.micBusy}
+                    onClick={() => void webrtc.toggleMic()}
+                    className={`touch-manipulation inline-flex items-center gap-2 px-3.5 py-2.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer disabled:opacity-65 disabled:cursor-wait ${
+                      webrtc.micOn
+                        ? 'bg-emerald-700 text-white border-emerald-700'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50 active:bg-slate-100'
+                    }`}
+                  >
+                    {webrtc.micBusy ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : webrtc.micOn ? (
+                      <Mic className="w-4 h-4" />
+                    ) : (
+                      <MicOff className="w-4 h-4" />
+                    )}
+                    {webrtc.micBusy
+                      ? webrtc.micOn
+                        ? 'Apagando mic...'
+                        : 'Activando micrófono...'
+                      : webrtc.micOn
+                        ? 'Micrófono Activo'
+                        : 'Activar Micrófono'}
+                  </button>
 
-                <button
-                  type="button"
-                  onClick={() => void handleToggleScreenAndMaybeFocus()}
-                  className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
-                    webrtc.screenSharing
-                      ? 'bg-blue-700 text-white border-blue-700'
-                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-                  }`}
-                >
-                  {webrtc.screenSharing ? (
-                    <MonitorOff className="w-4 h-4" />
-                  ) : (
-                    <MonitorUp className="w-4 h-4" />
-                  )}
-                  {webrtc.screenSharing ? 'Dejar de compartir' : 'Compartir Pantalla'}
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleScreenAndMaybeFocus()}
+                    className={`touch-manipulation inline-flex items-center gap-2 px-3.5 py-2.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                      webrtc.screenSharing
+                        ? 'bg-blue-700 text-white border-blue-700'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50 active:bg-slate-100'
+                    }`}
+                  >
+                    {webrtc.screenSharing ? (
+                      <MonitorOff className="w-4 h-4" />
+                    ) : (
+                      <MonitorUp className="w-4 h-4" />
+                    )}
+                    {webrtc.screenSharing ? 'Dejar de compartir' : 'Compartir Pantalla'}
+                  </button>
+                </div>
+
+                {canSwapStage && devotional.activeStageUid !== viewerUid && (
+                  <button
+                    type="button"
+                    onClick={() => void handleSwapStage(viewerUid, true)}
+                    className="touch-manipulation inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold text-slate-950 bg-amber-400 rounded-lg hover:bg-amber-300 transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <ArrowLeftRight className="w-4 h-4" />
+                    Pasar mi pantalla al escenario
+                  </button>
+                )}
               </div>
 
-              {canSwapStage && devotional.activeStageUid !== viewerUid && (
-                <button
-                  type="button"
-                  onClick={() => void handleSwapStage(viewerUid, true)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-950 bg-amber-400 rounded-lg hover:bg-amber-300 transition-colors whitespace-nowrap cursor-pointer"
+              {webrtc.mediaError && (
+                <div
+                  role="alert"
+                  className="p-3 rounded-lg border border-red-200 bg-red-50 text-xs text-red-900 flex items-start justify-between gap-2.5"
                 >
-                  <ArrowLeftRight className="w-4 h-4" />
-                  Pasar mi pantalla al escenario
-                </button>
+                  <div className="flex items-start gap-2 min-w-0">
+                    <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                    <span className="leading-relaxed break-words">{webrtc.mediaError}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => webrtc.clearMediaError()}
+                    className="p-1 text-red-600 hover:text-red-900 shrink-0 cursor-pointer"
+                    aria-label="Cerrar aviso"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
               )}
             </div>
           )}

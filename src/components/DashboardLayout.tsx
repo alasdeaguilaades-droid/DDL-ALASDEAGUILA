@@ -100,7 +100,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
       <div className="p-5 border-b border-white/10 flex items-center gap-3">
         <div className="w-11 h-11 rounded-lg overflow-hidden border border-white/15 shrink-0 bg-[#0B1136]">
           <img
-            src="/assets/aistudio/DDL_FONDO_GRUPO_Mesa_de_trabajo_1_5c6e9b1e.jpg"
+            src="/ddl-logo-sm.jpg"
             alt="DDL Alas de Águila AD"
             referrerPolicy="no-referrer"
             className="w-full h-full object-cover"
