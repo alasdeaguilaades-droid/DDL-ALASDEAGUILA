@@ -14,6 +14,7 @@ import {
   MonitorUp,
   Play,
   Radio,
+  RefreshCw,
   Send,
   Settings2,
   ShieldCheck,
@@ -176,7 +177,18 @@ const VideoTilePlayer: React.FC<VideoTilePlayerProps> = ({
   onSwapToStage,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [hasDecodedFrame, setHasDecodedFrame] = useState(false);
   const effectiveMuted = muted || speakerMuted || autoplayBlocked;
+
+  const videoTrackLive = Boolean(
+    stream && stream.getVideoTracks().some((t) => t.readyState === 'live' && (muted || !t.muted))
+  );
+
+  useEffect(() => {
+    if (!videoTrackLive) {
+      setHasDecodedFrame(false);
+    }
+  }, [videoTrackLive]);
 
   const tryPlay = useCallback(
     (force: boolean) => {
@@ -216,7 +228,9 @@ const VideoTilePlayer: React.FC<VideoTilePlayerProps> = ({
     }
   }, [stream, effectiveMuted, hasActiveVideo, audioUnlockTick, mediaTick, tryPlay]);
 
-  const showVideoElement = Boolean(stream && stream.getVideoTracks().length > 0 && hasActiveVideo);
+  const showVideoElement = Boolean(
+    videoTrackLive && hasActiveVideo && (muted || hasDecodedFrame)
+  );
   const initials = name
     .split(' ')
     .filter(Boolean)
@@ -245,6 +259,13 @@ const VideoTilePlayer: React.FC<VideoTilePlayerProps> = ({
         muted={effectiveMuted}
         onCanPlay={() => tryPlay(false)}
         onLoadedMetadata={() => tryPlay(false)}
+        onLoadedData={(e) => {
+          if (e.currentTarget.videoWidth > 0) setHasDecodedFrame(true);
+        }}
+        onPlaying={(e) => {
+          if (e.currentTarget.videoWidth > 0) setHasDecodedFrame(true);
+        }}
+        onEmptied={() => setHasDecodedFrame(false)}
         className={`absolute inset-0 w-full h-full ${
           screenSharing ? 'object-contain bg-slate-950' : 'object-cover'
         } ${showVideoElement ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
@@ -304,8 +325,8 @@ const VideoTilePlayer: React.FC<VideoTilePlayerProps> = ({
       </div>
 
       {/* Bottom nameplate & swap trigger */}
-      <div className="relative z-10 p-2.5 bg-gradient-to-t from-slate-950/90 via-slate-950/60 to-transparent flex items-center justify-between gap-2">
-        <div className="min-w-0">
+      <div className="relative z-10 p-2.5 bg-gradient-to-t from-slate-950/95 via-slate-950/75 to-transparent flex flex-col items-start gap-1.5">
+        <div className="min-w-0 w-full">
           <div className="text-xs font-semibold text-white truncate">{name}</div>
           <div className="text-[11px] text-slate-300 truncate">{subtitle}</div>
         </div>
@@ -314,10 +335,10 @@ const VideoTilePlayer: React.FC<VideoTilePlayerProps> = ({
           <button
             type="button"
             onClick={onSwapToStage}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold text-slate-950 bg-amber-400 rounded-lg hover:bg-amber-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="touch-manipulation inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold text-slate-950 bg-amber-400 rounded-md hover:bg-amber-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <ArrowLeftRight className="w-3.5 h-3.5" />
-            Intercambiar pantalla
+            <ArrowLeftRight className="w-3 h-3" />
+            Pasar a escenario
           </button>
         )}
       </div>
@@ -1292,17 +1313,18 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
             {roomError || webrtc.mediaError || webrtc.connectionIssue}
           </span>
           <div className="flex items-center gap-2 shrink-0">
-            {webrtc.connectionIssue && !isBroadcaster && (
+            {webrtc.connectionIssue && (
               <button
                 type="button"
                 onClick={() => {
                   webrtc.clearConnectionIssue();
                   setAutoplayBlocked(false);
+                  setSpeakerMuted(false);
                   setReconnectTick((n) => n + 1);
                 }}
                 className="px-3 py-1.5 text-xs font-semibold text-white bg-[#0B1136] hover:bg-blue-950 rounded-md cursor-pointer"
               >
-                Reintentar audio y video
+                {isBroadcaster ? 'Reconectar sala' : 'Reintentar audio y video'}
               </button>
             )}
             <button
@@ -1691,6 +1713,20 @@ export const VirtualDevotionalStage: React.FC<VirtualDevotionalStageProps> = ({
                       <MonitorUp className="w-4 h-4" />
                     )}
                     {webrtc.screenSharing ? 'Dejar de compartir' : 'Compartir Pantalla'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      webrtc.clearConnectionIssue();
+                      handleUnlockAudio();
+                      setReconnectTick((n) => n + 1);
+                    }}
+                    title="Restablecer conexiones de audio y video con todos los panelistas y espectadores"
+                    className="touch-manipulation inline-flex items-center gap-1.5 px-3 py-2.5 text-xs font-semibold rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 active:bg-slate-100 transition-colors cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    Reconectar
                   </button>
                 </div>
 

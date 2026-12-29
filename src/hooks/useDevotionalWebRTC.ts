@@ -487,18 +487,22 @@ export function useDevotionalWebRTC(params: {
     );
 
     const transceivers = pc.getTransceivers();
-    const videoTransceiver = transceivers.find(
-      (t) =>
-        t.sender.track?.kind === 'video' ||
-        t.receiver.track?.kind === 'video' ||
-        (t.mid === '0' && !t.sender.track && !t.receiver.track)
-    );
-    const audioTransceiver = transceivers.find(
-      (t) =>
-        t.sender.track?.kind === 'audio' ||
-        t.receiver.track?.kind === 'audio' ||
-        (t.mid === '1' && !t.sender.track && !t.receiver.track)
-    );
+    const findTransceiver = (kind: 'video' | 'audio', fallbackMid: string) =>
+      transceivers.find(
+        (t) =>
+          t.mid !== null &&
+          (t.sender.track?.kind === kind ||
+            t.receiver.track?.kind === kind ||
+            (t.mid === fallbackMid && !t.sender.track && !t.receiver.track))
+      ) ||
+      transceivers.find(
+        (t) =>
+          t.sender.track?.kind === kind ||
+          t.receiver.track?.kind === kind ||
+          (t.mid === fallbackMid && !t.sender.track && !t.receiver.track)
+      );
+    const videoTransceiver = findTransceiver('video', '0');
+    const audioTransceiver = findTransceiver('audio', '1');
 
     const ensureDirection = (t: RTCRtpTransceiver): boolean => {
       const needsUpdate =
@@ -731,7 +735,11 @@ export function useDevotionalWebRTC(params: {
   }, []);
 
   const createPeerEntry = useCallback(
-    (remoteSessionId: string, remoteRole: 'host' | 'panelist' | 'viewer'): PeerEntry => {
+    (
+      remoteSessionId: string,
+      remoteRole: 'host' | 'panelist' | 'viewer',
+      isAnswerer: boolean = false
+    ): PeerEntry => {
       const existing = peersRef.current.get(remoteSessionId);
       if (existing && existing.pc.connectionState !== 'closed') {
         return existing;
@@ -839,6 +847,20 @@ export function useDevotionalWebRTC(params: {
             if (entry.iceRetryCount < 3) {
               entry.iceRetryCount += 1;
               void renegotiatePeer(entry, true);
+            } else if (!entry.failedTimer) {
+              entry.failedTimer = setTimeout(() => {
+                entry.failedTimer = null;
+                if (
+                  pc.signalingState !== 'closed' &&
+                  (pc.connectionState === 'failed' || pc.iceConnectionState === 'failed')
+                ) {
+                  setConnectionIssue(
+                    turnConfiguredRef.current
+                      ? 'Se perdió la conexión de audio/video con uno de los panelistas. Pulsa "Reconectar sala".'
+                      : 'No hay conexión directa con uno de los panelistas sin servidor puente (TURN). Pulsa "Reconectar sala".'
+                  );
+                }
+              }, 2000);
             }
           } else if (!entry.failedTimer) {
             entry.failedTimer = setTimeout(() => {
@@ -870,24 +892,28 @@ export function useDevotionalWebRTC(params: {
       pc.oniceconnectionstatechange = handleNetworkState;
 
       if (myRoleRef.current === 'host' || myRoleRef.current === 'panelist') {
-        const direction: RTCRtpTransceiverDirection =
-          remoteRole === 'viewer' ? 'sendonly' : 'sendrecv';
-        const initialStream = getCurrentCombinedStream();
-        const initialVideo = initialStream?.getVideoTracks()[0] ?? null;
-        const initialAudio = initialStream?.getAudioTracks()[0] ?? null;
+        // Only the offerer adds transceivers up front. Answerers MUST wait for setRemoteDescription(offer)
+        // so the peer connection keeps exactly 2 matched transceivers (video + audio) instead of 4.
+        if (!isAnswerer) {
+          const direction: RTCRtpTransceiverDirection =
+            remoteRole === 'viewer' ? 'sendonly' : 'sendrecv';
+          const initialStream = getCurrentCombinedStream();
+          const initialVideo = initialStream?.getVideoTracks()[0] ?? null;
+          const initialAudio = initialStream?.getAudioTracks()[0] ?? null;
 
-        entry.suppressNegotiation = true;
-        pc.addTransceiver(initialVideo || 'video', {
-          direction,
-          ...(initialStream && initialVideo ? { streams: [initialStream] } : {}),
-        });
-        pc.addTransceiver(initialAudio || 'audio', {
-          direction,
-          ...(initialStream && initialAudio ? { streams: [initialStream] } : {}),
-        });
-        queueMicrotask(() => {
-          entry.suppressNegotiation = false;
-        });
+          entry.suppressNegotiation = true;
+          pc.addTransceiver(initialVideo || 'video', {
+            direction,
+            ...(initialStream && initialVideo ? { streams: [initialStream] } : {}),
+          });
+          pc.addTransceiver(initialAudio || 'audio', {
+            direction,
+            ...(initialStream && initialAudio ? { streams: [initialStream] } : {}),
+          });
+          queueMicrotask(() => {
+            entry.suppressNegotiation = false;
+          });
+        }
 
         pc.onnegotiationneeded = () => {
           if (entry.suppressNegotiation) return;
@@ -924,11 +950,17 @@ export function useDevotionalWebRTC(params: {
 
   const stopAllLocalMedia = useCallback(() => {
     if (cameraStreamRef.current) {
-      for (const t of cameraStreamRef.current.getTracks()) t.stop();
+      for (const t of cameraStreamRef.current.getTracks()) {
+        t.onended = null;
+        t.stop();
+      }
       cameraStreamRef.current = null;
     }
     if (screenStreamRef.current) {
-      for (const t of screenStreamRef.current.getTracks()) t.stop();
+      for (const t of screenStreamRef.current.getTracks()) {
+        t.onended = null;
+        t.stop();
+      }
       screenStreamRef.current = null;
     }
     setCameraOn(false);
@@ -1053,7 +1085,7 @@ export function useDevotionalWebRTC(params: {
       const remoteRole = remotePresence?.role || sig.fromRole;
       const entry =
         peersRef.current.get(sig.fromSessionId) ||
-        createPeerEntry(sig.fromSessionId, remoteRole);
+        createPeerEntry(sig.fromSessionId, remoteRole, sig.kind === 'offer');
 
       const pc = entry.pc;
       if (pc.signalingState === 'closed') return;
@@ -1067,6 +1099,11 @@ export function useDevotionalWebRTC(params: {
           if (entry.ignoreOffer) return;
 
           await pc.setRemoteDescription(new RTCSessionDescription(desc));
+          // Ensure broadcasters attach their latest local cam/mic onto the exact matched sendrecv transceivers
+          // created by the remote offer BEFORE generating the answer (prevents 1-way audio/video after glare).
+          if (isBroadcaster) {
+            await syncTrackToPeer(entry, getCurrentCombinedStream());
+          }
           for (const cand of entry.pendingIce) {
             await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
           }
@@ -1133,7 +1170,18 @@ export function useDevotionalWebRTC(params: {
     return () => {
       unsub();
     };
-  }, [devotionalId, isLive, iceServersReady, mySessionId, isBroadcaster, createPeerEntry, renegotiatePeer, handleSignalError]);
+  }, [
+    devotionalId,
+    isLive,
+    iceServersReady,
+    mySessionId,
+    isBroadcaster,
+    createPeerEntry,
+    renegotiatePeer,
+    syncTrackToPeer,
+    getCurrentCombinedStream,
+    handleSignalError,
+  ]);
 
   // Teardown on unmount or session end
   useEffect(() => {
@@ -1163,6 +1211,7 @@ export function useDevotionalWebRTC(params: {
       if (cameraOn) {
         if (cameraStreamRef.current) {
           for (const t of cameraStreamRef.current.getVideoTracks()) {
+            t.onended = null;
             t.stop();
             cameraStreamRef.current.removeTrack(t);
           }
@@ -1180,10 +1229,25 @@ export function useDevotionalWebRTC(params: {
           cameraStreamRef.current = stream;
         } else {
           for (const oldV of cameraStreamRef.current.getVideoTracks()) {
+            oldV.onended = null;
             oldV.stop();
             cameraStreamRef.current.removeTrack(oldV);
           }
-          for (const newV of stream.getVideoTracks()) {
+        }
+        for (const newV of stream.getVideoTracks()) {
+          newV.onended = () => {
+            if (cameraStreamRef.current) {
+              cameraStreamRef.current.removeTrack(newV);
+              if (cameraStreamRef.current.getTracks().length === 0) {
+                cameraStreamRef.current = null;
+              }
+            }
+            setCameraOn(false);
+            setMediaError('El dispositivo detuvo la cámara inesperadamente. Pulsa "Activar Cámara" para retomarla.');
+            const next = rebuildLocalDisplayStream();
+            void syncAllPeersWithLocalMedia(next);
+          };
+          if (cameraStreamRef.current !== stream) {
             cameraStreamRef.current.addTrack(newV);
           }
         }
@@ -1214,6 +1278,7 @@ export function useDevotionalWebRTC(params: {
       if (micOn) {
         if (cameraStreamRef.current) {
           for (const t of cameraStreamRef.current.getAudioTracks()) {
+            t.onended = null;
             t.stop();
             cameraStreamRef.current.removeTrack(t);
           }
@@ -1231,10 +1296,25 @@ export function useDevotionalWebRTC(params: {
           cameraStreamRef.current = stream;
         } else {
           for (const oldA of cameraStreamRef.current.getAudioTracks()) {
+            oldA.onended = null;
             oldA.stop();
             cameraStreamRef.current.removeTrack(oldA);
           }
-          for (const newA of stream.getAudioTracks()) {
+        }
+        for (const newA of stream.getAudioTracks()) {
+          newA.onended = () => {
+            if (cameraStreamRef.current) {
+              cameraStreamRef.current.removeTrack(newA);
+              if (cameraStreamRef.current.getTracks().length === 0) {
+                cameraStreamRef.current = null;
+              }
+            }
+            setMicOn(false);
+            setMediaError('El dispositivo detuvo el micrófono inesperadamente. Pulsa "Activar Micrófono" para retomarlo.');
+            const next = rebuildLocalDisplayStream();
+            void syncAllPeersWithLocalMedia(next);
+          };
+          if (cameraStreamRef.current !== stream) {
             cameraStreamRef.current.addTrack(newA);
           }
         }
